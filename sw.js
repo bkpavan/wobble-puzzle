@@ -1,10 +1,10 @@
 // Service worker: precache the whole app, cache-first. Bump VERSION on every release to refresh caches.
-const VERSION = 'wobble-v1';
+const VERSION = 'wobble-v2';
 
 // === PRECACHE LIST (edit here) ===
 // Art SVG names are discovered from each pack's meta.json at install time (art/<pack>/meta.json),
 // so only the packs themselves are listed. Missing files are skipped, not fatal.
-const ART_PACKS = ['dinos', 'space'];
+const ART_PACKS = ['dinos', 'space', 'wizard'];
 const PRECACHE = [
   './', './index.html', './manifest.webmanifest',
   './css/app.css', './css/fun.css', './css/engine.css',

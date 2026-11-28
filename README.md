@@ -11,6 +11,7 @@ The guide is Wobble, a clumsy, friendly puzzle piece who is looking for its miss
 ## Playing
 - **10 levels:** 4 → 6 → 9 → 12 → 16 → 24 → 35 → 48 → 70 → 100 pieces. Finishing 3 puzzles at your top level unlocks the next one.
 - **Helpers fade as levels rise:** the faded picture (levels 1–4), outlines (5), and a hint button (6–7). The 70- and 100-piece levels get zoom, a piece tray and an "edges first" button.
+- **Built-in packs:** Dinos & Dragons, Space & Ocean, Wizard School (19 original cartoon pictures).
 - **Every finished puzzle earns:** a silly surprise on the picture, a joke read aloud, and a sticker for the sticker book.
 - **After every 5 puzzles,** Wobble suggests a stretch break.
 

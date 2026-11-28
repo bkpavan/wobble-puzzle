@@ -1,5 +1,5 @@
 // Built-in art packs, described by art/<pack>/meta.json. A pack with a missing/bad meta is skipped.
-const BUILTIN = ['dinos', 'space'];
+const BUILTIN = ['dinos', 'space', 'wizard'];
 
 async function loadOne(packId) {
   try {

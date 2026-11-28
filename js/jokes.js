@@ -1,5 +1,5 @@
 // Clean, kid-safe jokes written to work when read aloud by a voice.
-// Themes: dinos, dragons, space, ocean, puzzles, general.
+// Themes: dinos, dragons, space, ocean, puzzles, magic, general.
 
 const J = (theme, list) => list.map(([setup, punchline], i) => ({ id: `${theme}-${i + 1}`, setup, punchline, theme }));
 
@@ -87,6 +87,22 @@ export const JOKES = [
     ['What is a puzzle\'s favorite food?', 'Pizza, because it comes in pieces!'],
     ['Why was the corner piece so proud?', 'It was always on the edge of something great!'],
   ]),
+  ...J('magic', [
+    ['What do you call a wizard who loves to nap?', 'A snooze-ard!'],
+    ['Why did the wizard bring a ladder to class?', 'To reach the high spells!'],
+    ['What is a wizard\'s favorite kind of candy?', 'Abra-cadabra-nanas!'],
+    ['Why was the owl the best mail carrier?', 'It always gave a hoot about delivery!'],
+    ['What did the owl say when it dropped the mail?', 'Whoooo made this mess?'],
+    ['Why did the broomstick fall asleep?', 'It was super sweepy!'],
+    ['What do you call a magic book that tells jokes?', 'A pun-tastic spellbook!'],
+    ['Why did the potion go to school?', 'It wanted to be a little bit brew-tiful!'],
+    ['What do you get if you cross a wizard with a frog?', 'A hop-sorcerer!'],
+    ['Why was the cauldron so giggly?', 'It was full of bubble trouble!'],
+    ['What is a wizard\'s favorite thing to eat for lunch?', 'Wand-erful sandwiches!'],
+    ['Why did the wizard hat feel so proud?', 'It was always on top of things!'],
+    ['What do you call a spell that makes you giggle?', 'A hee-hex!'],
+    ['What did the unicorn say to the wizard?', 'You are a magic-ally great friend!'],
+  ]),
   ...J('general', [
     ['Why did the banana go to the doctor?', 'It was not peeling well!'],
     ['What do you call a bear with no teeth?', 'A gummy bear!'],
@@ -102,7 +118,7 @@ export const JOKES = [
   ]),
 ];
 
-export const THEMES = ['dinos', 'dragons', 'space', 'ocean', 'puzzles', 'general'];
+export const THEMES = ['dinos', 'dragons', 'space', 'ocean', 'puzzles', 'magic', 'general'];
 
 /**
  * Pick a joke. Prefers an unseen joke of the theme; if the theme is used up (or unknown),

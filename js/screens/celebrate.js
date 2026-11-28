@@ -37,6 +37,7 @@ function jokeThemeFor(picture) {
   const roll = Math.random();
   if (pack === 'dinos') return roll < 0.6 ? 'dinos' : 'dragons';
   if (pack === 'space') return roll < 0.55 ? 'space' : 'ocean';
+  if (pack === 'wizard') return roll < 0.7 ? 'magic' : 'puzzles';
   return roll < 0.5 ? 'puzzles' : 'general';
 }
 

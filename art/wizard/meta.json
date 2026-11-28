@@ -1,0 +1,28 @@
+{
+  "packId": "wizard",
+  "name": "Wizard School",
+  "cover": "wobble-wizard.svg",
+  "pictures": [
+    { "file": "owl-mail.svg", "id": "owl-mail", "title": "Owl Mail Crash",
+      "gag": "A clumsy orange owl mail-carrier crash-lands into a mountain of letters while a student catches one with a butterfly net.",
+      "faces": [ { "x": 0.4, "y": 0.485, "r": 0.1 }, { "x": 0.725, "y": 0.5, "r": 0.06 } ] },
+    { "file": "potion-class.svg", "id": "potion-class", "title": "Bubbling Potion Class",
+      "gag": "A cauldron overflows with rainbow foam and turns the teacher's long beard into pink bubbles while the students giggle.",
+      "faces": [ { "x": 0.69, "y": 0.42, "r": 0.075 }, { "x": 0.2, "y": 0.54, "r": 0.06 }, { "x": 0.835, "y": 0.61, "r": 0.05 } ] },
+    { "file": "wobble-wizard.svg", "id": "wobble-wizard", "title": "Wobble the Wizard",
+      "gag": "Wobble in a starry wizard hat zapped a frog, which now wears a crown and a tutu.",
+      "faces": [ { "x": 0.44, "y": 0.57, "r": 0.1 }, { "x": 0.73, "y": 0.62, "r": 0.075 } ] },
+    { "file": "broom-lesson.svg", "id": "broom-lesson", "title": "Backwards Broom",
+      "gag": "A student's broom flies backwards, bristles first, with a sock and a teddy bear tied on while the teacher gently facepalms.",
+      "faces": [ { "x": 0.48, "y": 0.355, "r": 0.07 }, { "x": 0.2, "y": 0.7, "r": 0.075 } ] },
+    { "file": "flying-library.svg", "id": "flying-library", "title": "The Flying Library",
+      "gag": "Books flap around the library like birds while a student chases them with a net and one book naps on the librarian's hat.",
+      "faces": [ { "x": 0.21, "y": 0.58, "r": 0.07 }, { "x": 0.75, "y": 0.54, "r": 0.075 } ] },
+    { "file": "giggle-garden.svg", "id": "giggle-garden", "title": "Giggle Garden",
+      "gag": "A giant sunflower tickles the gardener with its leaves while silly-faced pumpkins watch.",
+      "faces": [ { "x": 0.333, "y": 0.535, "r": 0.07 }, { "x": 0.658, "y": 0.392, "r": 0.12 }, { "x": 0.175, "y": 0.86, "r": 0.05 } ] },
+    { "file": "bubble-race.svg", "id": "bubble-race", "title": "Bubble Race",
+      "gag": "Kids race in giant soap bubbles over a pastel castle courtyard, and one bubble holds a very surprised cat.",
+      "faces": [ { "x": 0.5, "y": 0.25, "r": 0.06 }, { "x": 0.21, "y": 0.23, "r": 0.05 }, { "x": 0.76, "y": 0.29, "r": 0.05 } ] }
+  ]
+}

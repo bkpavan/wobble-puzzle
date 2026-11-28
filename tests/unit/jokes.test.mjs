@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { JOKES, THEMES, pickJoke } from '../../js/jokes.js';
 
 test('about 80 jokes with required fields', () => {
-  assert.ok(JOKES.length >= 75 && JOKES.length <= 95, `count ${JOKES.length}`);
+  assert.ok(JOKES.length >= 75 && JOKES.length <= 110, `count ${JOKES.length}`);
   for (const j of JOKES) {
     assert.ok(j.id && j.setup && j.punchline && j.theme, j.id);
     assert.ok(j.setup.length < 120 && j.punchline.length < 100, j.id);
@@ -14,7 +14,7 @@ test('unique ids and unique setups', () => {
   assert.equal(new Set(JOKES.map((j) => j.setup)).size, JOKES.length);
 });
 test('at least 12 per main theme, and some general', () => {
-  for (const t of ['dinos', 'dragons', 'space', 'ocean', 'puzzles']) {
+  for (const t of ['dinos', 'dragons', 'space', 'ocean', 'puzzles', 'magic']) {
     assert.ok(JOKES.filter((j) => j.theme === t).length >= 12, t);
   }
   assert.ok(JOKES.filter((j) => j.theme === 'general').length >= 5);
