@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>Engine Harness</title>
+<link rel="stylesheet" href="../../css/engine.css">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #FFF3D6; color: #3A2A5C;
+    font: 800 17px ui-rounded, "SF Pro Rounded", system-ui, sans-serif; -webkit-user-select: none; user-select: none; }
+  .app { position: fixed; inset: 0; display: flex; flex-direction: column; background: linear-gradient(180deg, #FFF3D6 0%, #FFE3B8 100%); }
+  .top { flex: none; height: 48px; display: flex; align-items: center; justify-content: center; }
+  .stage { position: relative; flex: 1; min-height: 0; }
+  #host { position: absolute; inset: 0; }
+  .bottom { flex: none; height: 80px; display: flex; align-items: center; gap: 12px; padding: 0 14px; }
+  .bottom button { width: 60px; height: 60px; border-radius: 50%; border: 0; background: #4AA3FF; color: #fff;
+    font: 900 15px ui-rounded, system-ui, sans-serif; box-shadow: 0 5px 0 #2478D6; touch-action: none; }
+  .bottom button[hidden] { display: none; }
+  body.nobars .top, body.nobars .bottom { display: none; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="top"><span id="count">…</span></div>
+  <div class="stage"><div id="host"></div></div>
+  <div class="bottom">
+    <button id="peek" type="button" aria-label="Peek">Peek</button>
+    <button id="hint" type="button" aria-label="Hint">Hint</button>
+    <button id="edges" type="button" aria-label="Edges first" hidden>Edges</button>
+    <button id="zoom" type="button" aria-label="Reset zoom" hidden>1×</button>
+  </div>
+</div>
+<script type="module">
+import { PuzzleEngine } from '../../js/engine/engine.js';
+
+// Copy of the LADDER contract (docs/ARCHITECTURE.md → levels).
+const LADDER = [
+  { step: 1,  pieces: 4,   cols: 2,  rows: 2,  shape: 'square', ghost: 0.35, outline: false, hint: false, snap: 0.60, expert: false },
+  { step: 2,  pieces: 6,   cols: 2,  rows: 3,  shape: 'square', ghost: 0.30, outline: false, hint: false, snap: 0.55, expert: false },
+  { step: 3,  pieces: 9,   cols: 3,  rows: 3,  shape: 'chunky', ghost: 0.30, outline: false, hint: false, snap: 0.50, expert: false },
+  { step: 4,  pieces: 12,  cols: 3,  rows: 4,  shape: 'chunky', ghost: 0.25, outline: false, hint: false, snap: 0.45, expert: false },
+  { step: 5,  pieces: 16,  cols: 4,  rows: 4,  shape: 'jigsaw', ghost: 0,    outline: true,  hint: false, snap: 0.40, expert: false },
+  { step: 6,  pieces: 24,  cols: 4,  rows: 6,  shape: 'jigsaw', ghost: 0,    outline: false, hint: true,  snap: 0.35, expert: false },
+  { step: 7,  pieces: 35,  cols: 5,  rows: 7,  shape: 'jigsaw', ghost: 0,    outline: false, hint: true,  snap: 0.32, expert: false },
+  { step: 8,  pieces: 48,  cols: 6,  rows: 8,  shape: 'jigsaw', ghost: 0,    outline: false, hint: false, snap: 0.30, expert: false },
+  { step: 9,  pieces: 70,  cols: 7,  rows: 10, shape: 'jigsaw', ghost: 0,    outline: false, hint: false, snap: 0.28, expert: true  },
+  { step: 10, pieces: 100, cols: 10, rows: 10, shape: 'jigsaw', ghost: 0,    outline: false, hint: false, snap: 0.25, expert: true  },
+];
+
+const q = new URLSearchParams(location.search);
+const stepN = Math.min(10, Math.max(1, Number(q.get('step')) || 1));
+const seed = q.has('seed') ? Number(q.get('seed')) : 1;
+const step = LADDER[stepN - 1];
+if (q.get('bars') === '0') document.body.classList.add('nobars');
+
+/** A busy, colorful 1600×1200 test picture (non-square on purpose, to exercise cropping). */
+function proceduralImage() {
+  const W = 1600, H = 1200;
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  let s = 12345;
+  const rnd = () => ((s = (s * 1103515245 + 12345) >>> 0) / 4294967296);
+  const sky = x.createLinearGradient(0, 0, 0, H * 0.6);
+  sky.addColorStop(0, '#5EC8FF'); sky.addColorStop(1, '#C9F0FF');
+  x.fillStyle = sky; x.fillRect(0, 0, W, H);
+  // rainbow
+  const cols = ['#FF5C5C', '#FF9A3C', '#FFD04A', '#52CC6B', '#4AA3FF', '#9B6BFF'];
+  cols.forEach((col, i) => { x.beginPath(); x.lineWidth = 34; x.strokeStyle = col; x.arc(W * 0.62, H * 0.62, 520 - i * 34, Math.PI, 0); x.stroke(); });
+  // sun
+  x.fillStyle = '#FFD04A'; x.beginPath(); x.arc(250, 220, 120, 0, 7); x.fill();
+  x.strokeStyle = '#FFB000'; x.lineWidth = 14;
+  for (let i = 0; i < 12; i++) { const a = i * Math.PI / 6; x.beginPath(); x.moveTo(250 + Math.cos(a) * 150, 220 + Math.sin(a) * 150); x.lineTo(250 + Math.cos(a) * 200, 220 + Math.sin(a) * 200); x.stroke(); }
+  x.fillStyle = '#3A2A5C'; x.beginPath(); x.arc(210, 200, 14, 0, 7); x.arc(290, 200, 14, 0, 7); x.fill();
+  x.lineWidth = 10; x.beginPath(); x.arc(250, 225, 55, 0.2, Math.PI - 0.2); x.stroke();
+  // clouds
+  for (let i = 0; i < 7; i++) {
+    const cx = rnd() * W, cy = 80 + rnd() * 380;
+    x.fillStyle = 'rgba(255,255,255,0.9)';
+    for (let k = 0; k < 4; k++) { x.beginPath(); x.arc(cx + k * 45, cy + (k % 2) * 10, 40 + rnd() * 20, 0, 7); x.fill(); }
+  }
+  // hills with stripes
+  const hills = ['#52CC6B', '#2E9F48', '#8BDD5A'];
+  hills.forEach((col, i) => {
+    x.fillStyle = col; x.beginPath(); x.moveTo(0, H);
+    for (let X = 0; X <= W; X += 40) x.lineTo(X, H * (0.62 + i * 0.09) + Math.sin(X / (160 + i * 60) + i) * 50);
+    x.lineTo(W, H); x.fill();
+  });
+  // flowers / dots everywhere at the bottom
+  for (let i = 0; i < 160; i++) {
+    const fx = rnd() * W, fy = H * 0.7 + rnd() * H * 0.3;
+    const col = cols[(i * 7) % cols.length];
+    x.fillStyle = col;
+    for (let k = 0; k < 5; k++) { const a = k * 1.2566; x.beginPath(); x.arc(fx + Math.cos(a) * 12, fy + Math.sin(a) * 12, 9, 0, 7); x.fill(); }
+    x.fillStyle = '#FFF6B0'; x.beginPath(); x.arc(fx, fy, 7, 0, 7); x.fill();
+  }
+  // houses
+  for (let i = 0; i < 5; i++) {
+    const hx = 120 + i * 300, hy = H * 0.58 + (i % 2) * 60, col = cols[(i + 2) % cols.length];
+    x.fillStyle = col; x.fillRect(hx, hy, 170, 140);
+    x.fillStyle = '#B83A3A'; x.beginPath(); x.moveTo(hx - 20, hy); x.lineTo(hx + 85, hy - 90); x.lineTo(hx + 190, hy); x.fill();
+    x.fillStyle = '#FFF'; x.fillRect(hx + 20, hy + 30, 40, 40); x.fillRect(hx + 110, hy + 30, 40, 40);
+    x.fillStyle = '#7A4A20'; x.fillRect(hx + 65, hy + 70, 40, 70);
+    x.strokeStyle = '#3A2A5C'; x.lineWidth = 6; x.strokeRect(hx, hy, 170, 140);
+  }
+  // balloons
+  for (let i = 0; i < 9; i++) {
+    const bx = 500 + rnd() * 1000, by = 120 + rnd() * 380, col = cols[i % cols.length];
+    x.strokeStyle = '#3A2A5C'; x.lineWidth = 3; x.beginPath(); x.moveTo(bx, by + 50); x.lineTo(bx + 10, by + 150); x.stroke();
+    x.fillStyle = col; x.beginPath(); x.ellipse(bx, by, 38, 50, 0, 0, 7); x.fill();
+    x.fillStyle = 'rgba(255,255,255,0.6)'; x.beginPath(); x.ellipse(bx - 12, by - 18, 8, 14, -0.4, 0, 7); x.fill();
+  }
+  return c;
+}
+
+async function artImage(name) {
+  const img = new Image();
+  img.src = `../../art/${name}.svg`;
+  await img.decode();
+  const c = document.createElement('canvas');
+  c.width = 1600; c.height = 1600;
+  c.getContext('2d').drawImage(img, 0, 0, 1600, 1600);
+  return c;
+}
+
+const events = [];
+window.events = events;
+window.LADDER = LADDER;
+const count = document.getElementById('count');
+
+let image = null;
+if (q.get('art')) { try { image = await artImage(q.get('art')); } catch (e) { console.warn('art failed, using procedural', e); } }
+if (!image) image = proceduralImage();
+
+const engine = new PuzzleEngine(document.getElementById('host'), {
+  image, step, seed,
+  onPickUp: (id) => events.push({ type: 'pickup', id, t: performance.now() }),
+  onDrop: (id, info) => events.push({ type: 'drop', id, snapped: info.snapped, t: performance.now() }),
+  onSnap: (id, info) => { events.push({ type: 'snap', id, ...info, t: performance.now() }); count.textContent = `${info.placed} / ${info.total}`; },
+  onComplete: () => { events.push({ type: 'complete', t: performance.now() }); count.textContent = 'Done!'; },
+});
+engine.start();
+count.textContent = `0 / ${engine.getState().total}`;
+if (q.get('test') === '1') window.engine = engine;
+
+const peek = document.getElementById('peek');
+peek.addEventListener('pointerdown', (e) => { e.preventDefault(); peek.setPointerCapture(e.pointerId); engine.peek(true); });
+for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) peek.addEventListener(ev, () => engine.peek(false));
+const hint = document.getElementById('hint');
+hint.hidden = !step.hint && q.get('allhints') !== '1';
+hint.addEventListener('click', () => engine.hint());
+const edges = document.getElementById('edges'), zoom = document.getElementById('zoom');
+edges.hidden = zoom.hidden = !step.expert;
+edges.addEventListener('click', () => engine.sortEdges());
+zoom.addEventListener('click', () => engine.resetZoom());
+window.harnessReady = true;
+</script>
+</body>
+</html>

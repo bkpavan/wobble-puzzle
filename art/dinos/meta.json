@@ -1,0 +1,25 @@
+{
+  "packId": "dinos",
+  "name": "Dinos & Dragons",
+  "cover": "bronto-slide.svg",
+  "pictures": [
+    { "file": "trex-bed.svg", "id": "trex-bed", "title": "T-Rex Makes the Bed",
+      "gag": "A T-Rex with tiny arms can't reach to make a giant bed while a pterodactyl tugs the tangled blanket.",
+      "faces": [ { "x": 0.325, "y": 0.317, "r": 0.11 }, { "x": 0.754, "y": 0.212, "r": 0.05 } ] },
+    { "file": "dragon-marshmallows.svg", "id": "dragon-marshmallows", "title": "Dragon Toasts Marshmallows",
+      "gag": "A sheepish dragon toasts marshmallows with its own fire and burns one to a black crisp.",
+      "faces": [ { "x": 0.283, "y": 0.483, "r": 0.1 }, { "x": 0.717, "y": 0.705, "r": 0.05 }, { "x": 0.8, "y": 0.825, "r": 0.05 } ] },
+    { "file": "stego-salon.svg", "id": "stego-salon", "title": "Stegosaurus at the Salon",
+      "gag": "A tiny stylist in curlers paints a stegosaurus's back plates rainbow colors.",
+      "faces": [ { "x": 0.283, "y": 0.642, "r": 0.09 }, { "x": 0.538, "y": 0.41, "r": 0.045 } ] },
+    { "file": "bronto-slide.svg", "id": "bronto-slide", "title": "Brontosaurus Slide",
+      "gag": "A smiling brontosaurus is the playground slide; babies zoom down its neck into a puddle splash.",
+      "faces": [ { "x": 0.217, "y": 0.69, "r": 0.1 }, { "x": 0.49, "y": 0.28, "r": 0.04 } ] },
+    { "file": "dragon-dentist.svg", "id": "dragon-dentist", "title": "Dragon at the Dentist",
+      "gag": "A tiny turtle dentist brushes a giant nervous dragon's teeth with a huge toothbrush while it hugs a rubber duck.",
+      "faces": [ { "x": 0.475, "y": 0.417, "r": 0.17 }, { "x": 0.733, "y": 0.533, "r": 0.075 } ] },
+    { "file": "dino-bakeoff.svg", "id": "dino-bakeoff", "title": "Triceratops Bake-Off",
+      "gag": "A flour-covered triceratops baker builds a towering birthday cake with a baby dino hatching on top.",
+      "faces": [ { "x": 0.312, "y": 0.517, "r": 0.12 }, { "x": 0.592, "y": 0.2125, "r": 0.05 } ] }
+  ]
+}

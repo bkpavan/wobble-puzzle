@@ -1,0 +1,4 @@
+tests/e2e/__screens__/
+node_modules/
+.DS_Store
+**/_renders/

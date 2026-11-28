@@ -1,0 +1,16 @@
+{
+  "name": "Wobble Puzzles",
+  "short_name": "Wobble",
+  "description": "Jigsaw puzzles for kids, with Wobble the puzzle piece.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#FFF3D6",
+  "theme_color": "#FFF3D6",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
