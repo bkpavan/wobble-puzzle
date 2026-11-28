@@ -29,7 +29,12 @@ const COMPLETE_MS = 750;
 const MAX_ZOOM = 3;
 const MIN_TRAY_PIECE = 56;     // CSS px
 const BOARD_FRACTION = 0.62;   // non-expert: board gets at most this share of the height (portrait) / width (landscape)
-const MIN_SCATTER_PIECE = 44;  // don't shrink the board below this piece size to avoid overlap
+const LOOSE_SCALE_GOAL = 0.85; // loose pieces may rest smaller than board size, but ideally not by more than this
+const MIN_LOOSE_SCALE = 0.52;  // ...and not below about half of it
+const SCATTER_MAX_COVER = 0.28;   // no resting piece more than this share covered (estimate; real target 35%)
+const SCATTER_AVG_OVERLAP = 0.11; // mean overlap of overlapping pairs (estimate; real target 15%)
+const SCATTER_GROW_COVER = 0.15;   // loose pieces are only grown while the pile stays this airy
+const SCATTER_GROW_OVERLAP = 0.07;
 const SPRITE_BUDGET = 8e6;     // device px for all piece sprites together (iOS canvas memory)
 const MAX_PICTURE_PX = 2048;   // cap for the pre-scaled board picture (peek / ghost / finish)
 
@@ -63,6 +68,12 @@ function freeCanvas(c) {
   if (c) { c.width = 0; c.height = 0; }
 }
 
+function normalizeInsets(p) {
+  if (typeof p === 'number') p = { top: p, right: p, bottom: p, left: p };
+  const v = (x) => (Number.isFinite(+x) && +x > 0 ? Math.round(+x) : 0);
+  return { top: v(p && p.top), right: v(p && p.right), bottom: v(p && p.bottom), left: v(p && p.left) };
+}
+
 function imageSize(img) {
   const w = img.naturalWidth || img.videoWidth || img.width || 0;
   const h = img.naturalHeight || img.videoHeight || img.height || 0;
@@ -80,6 +91,7 @@ export class PuzzleEngine {
    * @param {(id:number, info:{snapped:boolean})=>void} [opts.onDrop]  fired on release
    * @param {(id:number, info:{placed:number,total:number})=>void} [opts.onSnap]  fired when the piece lands (~120 ms after release)
    * @param {()=>void} [opts.onComplete]
+   * @param {{top?:number, right?:number, bottom?:number, left?:number}} [opts.padding] see setPadding()
    */
   constructor(container, opts = {}) {
     if (!container) throw new Error('PuzzleEngine: container is required');
@@ -119,6 +131,7 @@ export class PuzzleEngine {
     this._lastT = 0;
     this._W = 0;
     this._H = 0;
+    this._insets = normalizeInsets(opts.padding);
     this._stats = { frames: 0, total: 0, max: 0, dragFrames: 0, dragTotal: 0, dragMax: 0 };
     this._frame = this._frame.bind(this);
   }
@@ -140,6 +153,20 @@ export class PuzzleEngine {
     if (this._destroyed) return;
     this._peekState.target = on ? 1 : 0;
     this._invalidate();
+  }
+
+  /**
+   * Keep the board, the tray and resting loose pieces out of these container edges (CSS px), e.g. under
+   * a toolbar or the mascot. The canvas still covers the whole container (a dragged piece can pass over
+   * the insets), but nothing is laid out or left lying there. Re-lays out, keeping progress.
+   * @param {{top?:number, right?:number, bottom?:number, left?:number}|number} padding
+   */
+  setPadding(padding) {
+    if (this._destroyed) return;
+    const n = normalizeInsets(padding), o = this._insets;
+    if (n.top === o.top && n.right === o.right && n.bottom === o.bottom && n.left === o.left) return;
+    this._insets = n;
+    if (this._built) this._relayout(true);
   }
 
   /**
@@ -292,6 +319,74 @@ export class PuzzleEngine {
     return s;
   }
 
+  /**
+   * Test hook: for each resting loose piece on the board area, the share of its own shape (sampled on a
+   * 9×9 grid over its cell) that no other piece covers, using the real piece outlines.
+   * @returns {Array<{id:number, vis:number}>}
+   */
+  __debugVisibility() {
+    if (!this._built) return [];
+    const ctx = this._hitCtx, out = [];
+    const inside = (p, d, x, y) => {
+      ctx.setTransform(d.size, 0, 0, d.size, d.x - d.size / 2, d.y - d.size / 2);
+      return ctx.isPointInPath(p.path, x, y);
+    };
+    const disp = this._order.map((p) => [p, this._displayOf(p)]);
+    disp.forEach(([p, d], i) => {
+      let own = 0, seen = 0;
+      for (let u = 0; u < 9; u++) for (let v = 0; v < 9; v++) {
+        const x = d.x + ((u + 0.5) / 9 - 0.5) * d.size, y = d.y + ((v + 0.5) / 9 - 0.5) * d.size;
+        if (!inside(p, d, x, y)) continue;
+        own++;
+        let covered = false;
+        for (let j = i + 1; j < disp.length && !covered; j++) {
+          const [q, e] = disp[j];
+          if (Math.abs(e.x - x) < e.size && Math.abs(e.y - y) < e.size && inside(q, e, x, y)) covered = true;
+        }
+        if (!covered) seen++;
+      }
+      out.push({ id: p.id, vis: own ? seen / own : 1 });
+    });
+    return out;
+  }
+
+  /**
+   * Test hook: overlap among resting loose pieces off the board, from the real outlines (9×9 samples):
+   * maxCover = worst share of a piece hidden by pieces above it; avgOverlap = mean shared share of the
+   * overlapping pairs (each pair's overlap as a share of piece area, averaged both ways); pairs = count.
+   */
+  __debugScatterStats() {
+    if (!this._built || this._L.expert) return { maxCover: 0, avgOverlap: 0, pairs: 0, n: 0 };
+    const ctx = this._hitCtx;
+    const list = this._order.filter((p) => !this._overBoard(p));
+    const disp = list.map((p) => [p, this._displayOf(p)]);
+    const inside = (p, d, x, y) => { ctx.setTransform(d.size, 0, 0, d.size, d.x - d.size / 2, d.y - d.size / 2); return ctx.isPointInPath(p.path, x, y); };
+    const samples = disp.map(([p, d]) => {
+      const pts = [];
+      for (let u = 0; u < 9; u++) for (let v = 0; v < 9; v++) {
+        const x = d.x + ((u + 0.5) / 9 - 0.5) * d.size, y = d.y + ((v + 0.5) / 9 - 0.5) * d.size;
+        if (inside(p, d, x, y)) pts.push([x, y]);
+      }
+      return pts;
+    });
+    let maxCover = 0, sum = 0, pairs = 0;
+    for (let i = 0; i < disp.length; i++) {
+      let covered = 0;
+      for (const [x, y] of samples[i]) {
+        for (let j = i + 1; j < disp.length; j++) { const [q, e] = disp[j]; if (Math.abs(e.x - x) < e.size && Math.abs(e.y - y) < e.size && inside(q, e, x, y)) { covered++; break; } }
+      }
+      maxCover = Math.max(maxCover, covered / Math.max(1, samples[i].length));
+      for (let j = i + 1; j < disp.length; j++) {
+        const [pi, di] = disp[i], [pj, dj] = disp[j];
+        if (Math.abs(di.x - dj.x) > (di.size + dj.size) || Math.abs(di.y - dj.y) > (di.size + dj.size)) continue;
+        const a = samples[i].filter(([x, y]) => inside(pj, dj, x, y)).length / Math.max(1, samples[i].length);
+        const b = samples[j].filter(([x, y]) => inside(pi, di, x, y)).length / Math.max(1, samples[j].length);
+        if (a + b > 0) { sum += (a + b) / 2; pairs++; }
+      }
+    }
+    return { maxCover, avgOverlap: pairs ? sum / pairs : 0, pairs, n: disp.length };
+  }
+
   /** Test hook: id of the loose piece a finger at client (x, y) would pick, or null. */
   __debugPick(clientX, clientY) {
     if (!this._built) return null;
@@ -340,7 +435,8 @@ export class PuzzleEngine {
 
   _setup() {
     const st = this.step;
-    this._landscape = this._W > this._H * 1.05 && st.cols !== st.rows;
+    const C0 = this._contentRect();
+    this._landscape = C0.w > C0.h * 1.05 && st.cols !== st.rows;
     this._grid = G.gridFor(st, this._landscape);
     const { cols, rows } = this._grid;
     this._edges = G.generateEdges(cols, rows, st.shape, G.mixSeed(this.seed, 0xed6e));
@@ -355,6 +451,7 @@ export class PuzzleEngine {
         const path = G.tracePath(new Path2D(), cmds);
         this._pieces.push({
           id: row * cols + col, col, row, kind: G.pieceKind(cols, rows, col, row), cmds, path,
+          sides: G.pieceSides(this._edges, col, row),
           placed: false, loc: 'board', x: 0, y: 0, trayX: 0, trayDY: 0, traySize: 0, anim: null, sprite: null,
         });
       }
@@ -373,27 +470,33 @@ export class PuzzleEngine {
     this._invalidate();
   }
 
+  /** The rectangle pieces and board are laid out in: the container minus setPadding() insets. */
+  _contentRect() {
+    const i = this._insets;
+    return { x: i.left, y: i.top, w: Math.max(40, this._W - i.left - i.right), h: Math.max(40, this._H - i.top - i.bottom) };
+  }
+
   _computeLayout() {
     const W = this._W, H = this._H;
+    const C = this._contentRect();
     const { cols, rows } = this._grid;
-    const N = cols * rows;
-    const m = Math.round(clamp(Math.min(W, H) * 0.03, 8, 16));
+    const m = Math.round(clamp(Math.min(C.w, C.h) * 0.03, 8, 16));
     const prot = (G.SHAPES[this.step.shape] || G.SHAPES.jigsaw).protrusion;
-    const L = { W, H, m, cols, rows, prot, expert: !!this.step.expert, portrait: H >= W };
+    const L = { W, H, C, m, cols, rows, prot, expert: !!this.step.expert, portrait: C.h >= C.w, looseScale: 1 };
     if (L.expert) {
       // portrait: tray strip along the bottom (~22% of the height); landscape: a column on the right
-      L.trayAxis = W > H * 1.15 ? 'y' : 'x';
+      L.trayAxis = C.w > C.h * 1.15 ? 'y' : 'x';
       if (L.trayAxis === 'x') {
-        const th = Math.round(clamp(H * 0.22, 100, 190));
-        L.area = { x: 0, y: 0, w: W, h: Math.max(60, H - th) };
-        L.tray = { x: 0, y: L.area.h, w: W, h: H - L.area.h };
+        const th = Math.round(clamp(C.h * 0.22, 100, 190));
+        L.area = { x: C.x, y: C.y, w: C.w, h: Math.max(60, C.h - th) };
+        L.tray = { x: C.x, y: C.y + L.area.h, w: C.w, h: C.h - L.area.h };
       } else {
         // the board is height-limited in landscape: the tray column takes whatever width the board can't use
-        const pwH = (H - 2 * m - 12) / rows;
+        const pwH = (C.h - 2 * m - 12) / rows;
         const boardNeed = cols * pwH + 2 * m + 12;
-        const tw = Math.round(clamp(W - boardNeed, clamp(W * 0.2, 100, 190), W * 0.4));
-        L.area = { x: 0, y: 0, w: Math.max(60, W - tw), h: H };
-        L.tray = { x: L.area.w, y: 0, w: W - L.area.w, h: H };
+        const tw = Math.round(clamp(C.w - boardNeed, clamp(C.w * 0.2, 100, 190), C.w * 0.4));
+        L.area = { x: C.x, y: C.y, w: Math.max(60, C.w - tw), h: C.h };
+        L.tray = { x: C.x + L.area.w, y: C.y, w: C.w - L.area.w, h: C.h };
       }
       L.bp = 6;
       L.pw = Math.max(4, Math.min((L.area.w - 2 * m - 2 * L.bp) / cols, (L.area.h - 2 * m - 2 * L.bp) / rows));
@@ -409,96 +512,334 @@ export class PuzzleEngine {
       L.regions = [];
       return L;
     }
-    L.area = { x: 0, y: 0, w: W, h: H };
+    L.area = { ...C };
     L.tray = null;
-    const region = L.portrait
-      ? { w: W - 2 * m, h: H * BOARD_FRACTION - m }
-      : { w: W * BOARD_FRACTION - m, h: H - 2 * m };
-    const maxPw = Math.max(4, Math.min((region.w - 16) / cols, (region.h - 16) / rows));
-    let choice = null;
-    for (let f = 1; f >= 0.5; f -= 0.02) {
-      const pw = maxPw * f;
-      if (f < 1 && pw < MIN_SCATTER_PIECE) break;
-      const g = this._boardGeom(pw, L);
-      if (this._capacity(g.regions, this._idealSpacing(pw, prot)) >= N) { choice = { pw, ...g }; break; }
-    }
-    if (!choice) choice = { pw: maxPw, ...this._boardGeom(maxPw, L) };
-    Object.assign(L, choice);
+    Object.assign(L, this._layoutCasual(L));
     return L;
   }
 
-  _idealSpacing(pw, prot) {
-    return prot > 0 ? pw * (1 + 2 * prot) * 0.9 + 6 : pw * 1.06 + 8;
+  /**
+   * Non-expert layout. The board takes a step-dependent share of the width (portrait: 80% for 4–6 pieces,
+   * 85% for 9–16, 75% for 24+; landscape: about 50–55%, height permitting) and loose pieces are spread over
+   * all the free space around it. Loose pieces may rest smaller than board size (down to ~0.5) so they
+   * barely overlap; they grow to board size when lifted.
+   */
+  _layoutCasual(L) {
+    const { C, cols, rows } = L;
+    const N = cols * rows;
+    const fFloor = L.portrait ? (N <= 6 ? 0.80 : N <= 16 ? 0.85 : 0.75) : 0.5;
+    const fMax = L.portrait ? 0.92 : 0.55;
+    let choice = null, last = null;
+    for (let i = 0; i <= 62; i++) {
+      const f = fMax - i * 0.01;
+      const cand = this._bestBoardPlacement((f * C.w) / cols, L);
+      if (!cand) continue;
+      last = cand;
+      if (f >= fFloor - 1e-9 && cand.looseScale >= LOOSE_SCALE_GOAL) { choice = cand; break; }
+      // (the estimate is conservative: the real scatter usually lets pieces grow past it)
+      if (f <= fFloor + 1e-9 && cand.looseScale >= MIN_LOOSE_SCALE * 0.9) { choice = cand; break; }
+    }
+    return choice || last || this._bestBoardPlacement(Math.max(8, Math.min(C.w / cols, C.h / rows) * 0.5), L, true);
   }
 
-  _capacity(regions, sp) {
-    let n = 0;
-    for (const r of regions) n += Math.max(0, Math.floor(r.w / sp)) * Math.max(0, Math.floor(r.h / sp));
-    return n;
-  }
-
-  _boardGeom(pw, L) {
-    const { W, H, m, cols, rows } = L;
+  /** Board of cell size pw: try a couple of positions and keep the one leaving the most usable room. */
+  _bestBoardPlacement(pw, L, force = false) {
+    const { C, m, cols, rows, prot } = L;
     const bp = Math.round(clamp(pw * 0.08, 4, 10));
-    const bw = cols * pw, bh = rows * pw;
-    const regions = [];
-    let board;
-    if (L.portrait) {
-      board = { x: (W - bw) / 2, y: m + bp, w: bw, h: bh };
-      const top = board.y + bh + bp + m;
-      regions.push({ x: m, y: top, w: W - 2 * m, h: H - m - top });
-      const sideW = board.x - bp - m - m;
-      if (sideW >= pw * 0.8) {
-        const h = board.y + bh + bp - m;
-        regions.push({ x: m, y: m, w: sideW, h }, { x: board.x + bw + bp + m, y: m, w: sideW, h });
-      }
-    } else {
-      board = { x: m + bp, y: (H - bh) / 2, w: bw, h: bh };
-      const left = board.x + bw + bp + m;
-      regions.push({ x: left, y: m, w: W - m - left, h: H - 2 * m });
-      const capH = board.y - bp - m - m;
-      if (capH >= pw * 0.8) {
-        regions.push({ x: m, y: m, w: bw + 2 * bp, h: capH }, { x: m, y: board.y + bh + bp + m, w: bw + 2 * bp, h: capH });
-      }
+    const bw = cols * pw, bh = rows * pw, fw = bw + 2 * bp, fh = bh + 2 * bp;
+    if (!force && (fw + 2 * m > C.w + 0.5 || fh + 2 * m > C.h + 0.5)) return null;
+    const options = L.portrait
+      ? [{ x: C.x + (C.w - fw) / 2, y: C.y + m }, { x: C.x + m, y: C.y + m }]                      // top: centered, left
+      : [{ x: C.x + m + Math.max(0, C.w - fw - 2 * m) * 0.3, y: C.y + (C.h - fh) / 2 }, { x: C.x + m, y: C.y + (C.h - fh) / 2 }];
+    let best = null;
+    for (const o of options) {
+      const regions = this._freeRegions({ x: o.x, y: o.y, w: fw, h: fh }, L);
+      const q = this._estimateLooseSize(regions, cols * rows, pw, prot);
+      const cand = { pw, bp, board: { x: o.x + bp, y: o.y + bp, w: bw, h: bh }, regions, looseScale: q / pw };
+      if (!best || cand.looseScale > best.looseScale * 1.03) best = cand;
     }
-    return { board, bp, regions: regions.filter((r) => r.w > 1 && r.h > 1) };
+    return best;
   }
 
-  /** Slot centers for `n` pieces spread over the scatter regions (largest spacing that fits). */
-  _scatterSlots(n, rng) {
-    const L = this._L;
-    const regions = L.regions.length ? L.regions : [{ x: L.m, y: L.m, w: L.W - 2 * L.m, h: L.H - 2 * L.m }];
-    const ideal = this._idealSpacing(L.pw, L.prot);
-    let lo = Math.max(8, L.pw * 0.3), hi = ideal * 1.7;
-    let sp;
-    if (this._capacity(regions, hi) >= n) sp = hi;
-    else if (this._capacity(regions, lo) < n) sp = lo;
-    else {
-      for (let i = 0; i < 24; i++) {
-        const mid = (lo + hi) / 2;
-        if (this._capacity(regions, mid) >= n) lo = mid; else hi = mid;
+  /** Free space around the board frame (minus margins): columns beside it, full-width bands above/below. */
+  _freeRegions(frame, L) {
+    const { C, m } = L;
+    const x0 = C.x + m, y0 = C.y + m, x1 = C.x + C.w - m, y1 = C.y + C.h - m;
+    const fl = frame.x - m, fr = frame.x + frame.w + m, ft = frame.y - m, fb = frame.y + frame.h + m;
+    const top = Math.max(y0, ft), bot = Math.min(y1, fb);
+    return [
+      { x: x0, y: top, w: fl - x0, h: bot - top },     // left of the board
+      { x: fr, y: top, w: x1 - fr, h: bot - top },     // right of the board
+      { x: x0, y: y0, w: x1 - x0, h: ft - y0 },        // above
+      { x: x0, y: fb, w: x1 - x0, h: y1 - fb },        // below
+    ].filter((r) => r.w > 16 && r.h > 16);
+  }
+
+  _spacing(q) {
+    const prot = this._L ? this._L.prot : 0;
+    return { foot: q * (1 + 2 * prot * 0.6) + 2, gap: q * (1 + 2 * prot * 0.5) + 5, edge: q / 2 + prot * q * 0.8 };
+  }
+
+  /** Largest loose size (≤ pw) whose pieces would fit the free regions with hardly any overlap. */
+  _estimateLooseSize(regions, N, pw, prot) {
+    const cap = (q) => {
+      const foot = q * (1 + 2 * prot * 0.6) + 2, gap = q * (1 + 2 * prot * 0.45) + 4;   // tabs interleave a bit
+      let n = 0;
+      for (const r of regions) {
+        if (Math.min(r.w, r.h) < q * 0.95) continue;
+        n += (r.w >= foot ? 1 + (r.w - foot) / gap : 1) * (r.h >= foot ? 1 + (r.h - foot) / gap : 1);
       }
-      sp = lo;
-    }
-    let slots = [];
-    for (const r of regions) {
-      const nc = Math.floor(r.w / sp), nr = Math.floor(r.h / sp);
-      if (nc < 1 || nr < 1) continue;
-      const cw = r.w / nc, ch = r.h / nr;
-      for (let j = 0; j < nr; j++) for (let i = 0; i < nc; i++) slots.push({ x: r.x + (i + 0.5) * cw, y: r.y + (j + 0.5) * ch, cw, ch });
-    }
-    if (!slots.length) slots.push({ x: L.W / 2, y: L.H * 0.8, cw: L.pw, ch: L.pw });
-    if (slots.length > n) slots = G.shuffle(slots, rng).slice(0, n);
-    while (slots.length < n) { // extreme fallback: reuse slots with an offset
-      const s = slots[slots.length % Math.max(1, slots.length)];
-      slots.push({ ...s, x: s.x + L.pw * 0.3, y: s.y + L.pw * 0.3 });
-    }
-    const foot = this._idealSpacing(L.pw, L.prot) - 4;   // what a piece needs so neighbors don't touch
-    return slots.map((s) => {
-      const jx = Math.max(0, (s.cw - foot) / 2) + L.pw * 0.03;
-      const jy = Math.max(0, (s.ch - foot) / 2) + L.pw * 0.03;
-      return { x: s.x + (rng() * 2 - 1) * jx, y: s.y + (rng() * 2 - 1) * jy };
+      return n;
+    };
+    if (cap(pw) >= N * 1.05) return pw;
+    let lo = pw * 0.2, hi = pw;
+    for (let i = 0; i < 20; i++) { const mid = (lo + hi) / 2; if (cap(mid) >= N * 1.05) lo = mid; else hi = mid; }
+    return lo;
+  }
+
+  /**
+   * Scatter centers for n pieces of size q over the free regions: best-candidate seeding (blue noise) and a
+   * few rounds of gentle repulsion, so pieces spread evenly without forming rows or columns.
+   */
+  _placeScatter(n, q, regions, rng) {
+    const L = this._L;
+    const { gap, edge } = this._spacing(q);
+    let cr = regions.filter((r) => Math.min(r.w, r.h) >= q * 0.95).map((r) => {
+      const ex = Math.min(edge, r.w / 2), ey = Math.min(edge, r.h / 2);
+      return { x: r.x + ex, y: r.y + ey, w: r.w - 2 * ex, h: r.h - 2 * ey };
     });
+    if (!cr.length) cr = [{ x: L.C.x + q / 2, y: L.C.y + L.C.h * 0.75, w: Math.max(0, L.C.w - q), h: Math.max(0, L.C.h * 0.25 - q / 2) }];
+    const weights = cr.map((r) => Math.max(r.w, 4) * Math.max(r.h, 4));
+    const total = weights.reduce((a, b) => a + b, 0);
+    const sample = () => {
+      let t = rng() * total, i = 0;
+      while (i < cr.length - 1 && t > weights[i]) { t -= weights[i]; i++; }
+      const r = cr[i];
+      return { x: r.x + rng() * r.w, y: r.y + rng() * r.h };
+    };
+    const project = (p) => {
+      let best = p, bd = Infinity;
+      for (const r of cr) {
+        const x = clamp(p.x, r.x, r.x + r.w), y = clamp(p.y, r.y, r.y + r.h);
+        const d = (x - p.x) ** 2 + (y - p.y) ** 2;
+        if (d < bd) { bd = d; best = { x, y }; if (d === 0) break; }
+      }
+      return best;
+    };
+    const pts = [];
+    for (let i = 0; i < n; i++) {
+      let best = null, bs = -1;
+      for (let k = 0; k < 24; k++) {
+        const c = sample();
+        let dmin = Infinity;
+        for (const p of pts) dmin = Math.min(dmin, Math.hypot(p.x - c.x, p.y - c.y));
+        if (dmin > bs) { bs = dmin; best = c; }
+      }
+      pts.push(best);
+    }
+    for (let it = 0; it < 70; it++) {
+      let moved = 0;
+      for (let i = 0; i < n; i++) {
+        for (let j = i + 1; j < n; j++) {
+          const a = pts[i], b = pts[j];
+          let dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy);
+          if (d >= gap) continue;
+          if (d < 0.01) { const t = rng() * 6.283; dx = Math.cos(t); dy = Math.sin(t); d = 1; }
+          const push = (gap - d) * 0.25;
+          a.x -= (dx / d) * push; a.y -= (dy / d) * push;
+          b.x += (dx / d) * push; b.y += (dy / d) * push;
+          moved++;
+        }
+      }
+      for (let i = 0; i < n; i++) pts[i] = project(pts[i]);
+      if (!moved) break;
+    }
+    // a final nudge so pieces squeezed into a thin band don't line up like a ruler
+    const j = Math.min(5, q * 0.07);
+    return pts.map((p) => {
+      const t = { x: p.x + (rng() * 2 - 1) * j, y: p.y + (rng() * 2 - 1) * j };
+      const r = cr.find((c) => p.x >= c.x - 0.01 && p.x <= c.x + c.w + 0.01 && p.y >= c.y - 0.01 && p.y <= c.y + c.h + 0.01) || cr[0];
+      return { x: clamp(t.x, r.x - j, r.x + r.w + j), y: clamp(t.y, r.y - j, r.y + r.h + j) };
+    });
+  }
+
+  /**
+   * Lay `list` (resting loose pieces) out over the free space at the current rest scale; if pieces would
+   * overlap too much, shrink their rest size a little and try again. With `prev` (piece → old position),
+   * pieces keep their relative arrangement.
+   */
+  _scatterPieces(list, rng, prev = null) {
+    const L = this._L;
+    if (!list.length) return;
+    const place = (scale) => {
+      L.looseScale = scale;
+      const pts = this._placeScatter(list.length, L.pw * scale, L.regions, rng);
+      if (prev) {
+        const norm = (arr) => {
+          let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+          for (const q of arr) { x0 = Math.min(x0, q.x); y0 = Math.min(y0, q.y); x1 = Math.max(x1, q.x); y1 = Math.max(y1, q.y); }
+          return arr.map((q) => ({ u: x1 > x0 ? (q.x - x0) / (x1 - x0) : 0.5, v: y1 > y0 ? (q.y - y0) / (y1 - y0) : 0.5 }));
+        };
+        const np = norm(list.map((p) => prev.get(p))), ns = norm(pts);
+        const free = new Set(list.map((_, i) => i));
+        const sIdx = pts.map((_, i) => i).sort((a, b) => (ns[a].v - ns[b].v) || (ns[a].u - ns[b].u));
+        for (const si of sIdx) {
+          let bi = -1, bd = Infinity;
+          for (const pi of free) { const d = (ns[si].u - np[pi].u) ** 2 + (ns[si].v - np[pi].v) ** 2; if (d < bd) { bd = d; bi = pi; } }
+          free.delete(bi);
+          list[bi].x = pts[si].x; list[bi].y = pts[si].y;
+        }
+      } else {
+        list.forEach((p, i) => { p.x = pts[i].x; p.y = pts[i].y; });
+      }
+      this._stackOrder(rng, 0.75);
+      const m = this._scatterMetrics(list);
+      // square pieces (the youngest players) stay almost overlap-free
+      const sq = this.step.shape === 'square';
+      const ok = m.maxCover <= (sq ? 0.14 : SCATTER_MAX_COVER) && m.avgOverlap <= (sq ? 0.08 : SCATTER_AVG_OVERLAP);
+      const roomy = m.maxCover <= SCATTER_GROW_COVER && m.avgOverlap <= SCATTER_GROW_OVERLAP;
+      return { ok, roomy, score: m.maxCover + m.avgOverlap, scale, pos: list.map((p) => [p.x, p.y]), order: this._order.slice() };
+    };
+    const apply = (r) => { L.looseScale = r.scale; list.forEach((p, i) => { p.x = r.pos[i][0]; p.y = r.pos[i][1]; }); this._order = r.order; };
+    // shrink until the pile is loose enough, then grow back while it still is (biggest pieces that fit)
+    let scale = Math.min(1, L.looseScale), good = null, best = null;
+    for (let attempt = 0; attempt < 10 && !good; attempt++) {
+      const r = place(scale);
+      if (r.ok) good = r;
+      else if (!best || r.score < best.score) best = r;
+      if (scale <= MIN_LOOSE_SCALE * 0.8) break;
+      if (!good) scale *= 0.94;
+    }
+    if (!good) { apply(best); return; }
+    // grow only while the pile stays airy (a scattered look, not a packed mosaic)
+    for (let grow = 0; grow < 8 && good.scale < 1 && good.roomy; grow++) {
+      const r = place(Math.min(1, good.scale * 1.06));
+      if (!r.ok || !r.roomy) break;
+      good = r;
+    }
+    apply(good);
+  }
+
+  /** Overlap of the scattered pieces (cover model, current stacking): worst covered share, mean pair overlap. */
+  _scatterMetrics(list) {
+    const set = new Set(list);
+    const items = this._coverModel(this._order.filter((p) => set.has(p)));
+    const z = new Map(items.map((it, i) => [it, i]));
+    let maxCover = 0;
+    const pairs = new Map();
+    for (const a of items) {
+      const n = a.pts.length || 1;
+      let covered = 0;
+      a.pts.forEach((_, k) => { if (a.nb.some((nb) => z.get(nb.b) > z.get(a) && nb.mask[k])) covered++; });
+      maxCover = Math.max(maxCover, covered / n);
+      for (const nb of a.nb) {
+        const key = a.p.id < nb.b.p.id ? `${a.p.id}:${nb.b.p.id}` : `${nb.b.p.id}:${a.p.id}`;
+        const f = nb.mask.filter(Boolean).length / n;
+        pairs.set(key, (pairs.get(key) || 0) + f / 2);
+      }
+    }
+    let sum = 0;
+    for (const v of pairs.values()) sum += v;
+    return { maxCover, avgOverlap: pairs.size ? sum / pairs.size : 0 };
+  }
+
+  /** Knob boxes (units of the piece size, relative to its center) for its tabs (sign +1) or blanks (-1). */
+  _knobBoxes(p, sign) {
+    const S = G.SHAPES[this.step.shape] || G.SHAPES.jigsaw;
+    const r = [];
+    if (!S.tabs) return r;
+    const depth = S.protrusion, half = S.radius * 1.05;
+    for (const [k, dx, dy] of [['top', 0, -1], ['right', 1, 0], ['bottom', 0, 1], ['left', -1, 0]]) {
+      if (p.sides[k] !== sign) continue;
+      const a = sign > 0 ? 0.5 : 0.5 - depth, b = sign > 0 ? 0.5 + depth : 0.5;
+      if (dx) r.push(dx > 0 ? [a, -half, b, half] : [-b, -half, -a, half]);
+      else r.push(dy > 0 ? [-half, a, half, b] : [-half, -b, half, -a]);
+    }
+    return r;
+  }
+
+  /**
+   * Coverage model for a set of resting loose pieces: each piece is its body square plus a box per tab
+   * (minus a box per blank), sampled on a 7×7 grid. For every overlapping pair (a below b) it records which
+   * of a's samples b would cover. Cheap arithmetic only (no canvas).
+   */
+  _coverModel(list) {
+    const K = 7;
+    const S = G.SHAPES[this.step.shape] || G.SHAPES.jigsaw;
+    const reach = 0.5 + (S.tabs ? S.protrusion : 0);
+    const items = list.map((p) => {
+      const d = this._displayOf(p);
+      return { p, x: d.x, y: d.y, s: d.size, tabs: this._knobBoxes(p, 1), blanks: this._knobBoxes(p, -1), pts: [], nb: [] };
+    });
+    const inBoxes = (it, x, y, bxs) => {
+      const u = (x - it.x) / it.s, v = (y - it.y) / it.s;
+      for (const [x0, y0, x1, y1] of bxs) if (u >= x0 && u <= x1 && v >= y0 && v <= y1) return true;
+      return false;
+    };
+    const covers = (it, x, y) => {
+      const u = (x - it.x) / it.s, v = (y - it.y) / it.s;
+      if (Math.abs(u) <= 0.5 && Math.abs(v) <= 0.5) return !inBoxes(it, x, y, it.blanks);
+      return inBoxes(it, x, y, it.tabs);
+    };
+    for (const a of items) {
+      for (let u = 0; u < K; u++) for (let v = 0; v < K; v++) {
+        const x = a.x + ((u + 0.5) / K - 0.5) * a.s, y = a.y + ((v + 0.5) / K - 0.5) * a.s;
+        if (!inBoxes(a, x, y, a.blanks)) a.pts.push([x, y]);
+      }
+    }
+    for (const a of items) {
+      for (const b of items) {
+        if (a === b) continue;
+        const d = (a.s + b.s) * reach;
+        if (Math.abs(a.x - b.x) >= d || Math.abs(a.y - b.y) >= d) continue;
+        const mask = a.pts.map(([x, y]) => covers(b, x, y));
+        if (mask.some(Boolean)) a.nb.push({ b, mask });
+      }
+    }
+    return items;
+  }
+
+  /** Visible share of each piece for a given stacking order (bottom → top). Map piece → share. */
+  _estimateVisibility(list) {
+    const items = this._coverModel(list);
+    const z = new Map(items.map((it, i) => [it, i]));
+    const out = new Map();
+    for (const a of items) {
+      const za = z.get(a);
+      let seen = 0;
+      a.pts.forEach((_, k) => { if (!a.nb.some((n) => z.get(n.b) > za && n.mask[k])) seen++; });
+      out.set(a.p, a.pts.length ? seen / a.pts.length : 1);
+    }
+    return out;
+  }
+
+  /**
+   * Stack the pile bottom-up: each layer takes a piece that stays visible enough under everything still
+   * above it (randomly among the good candidates, so the layering looks natural). Returns min share.
+   */
+  _stackOrder(rng, goal) {
+    const items = this._coverModel(this._order);
+    // cov[k] = how many pieces still above would cover sample k
+    for (const a of items) a.cov = a.pts.map((_, k) => a.nb.reduce((c, n) => c + (n.mask[k] ? 1 : 0), 0));
+    const byB = new Map(items.map((it) => [it, []]));
+    for (const a of items) for (const n of a.nb) byB.get(n.b).push({ a, mask: n.mask });
+    const vis = (a) => (a.pts.length ? a.cov.filter((c) => c === 0).length / a.pts.length : 1);
+    const left = new Set(items), order = [];
+    let worst = 1;
+    while (left.size) {
+      const cand = [...left].map((a) => [a, vis(a)]);
+      const good = cand.filter(([, v]) => v >= goal);
+      let pick;
+      if (good.length) pick = good[Math.floor(rng() * good.length)];
+      else pick = cand.reduce((m, c) => (c[1] > m[1] ? c : m));
+      const [a, v] = pick;
+      worst = Math.min(worst, v);
+      order.push(a.p);
+      left.delete(a);
+      for (const { a: under, mask } of byB.get(a)) if (left.has(under)) mask.forEach((m, k) => { if (m) under.cov[k]--; });
+    }
+    this._order = order;
+    return worst;
   }
 
   _initialPlacement() {
@@ -511,13 +852,9 @@ export class PuzzleEngine {
       order.forEach((p, i) => { p.loc = 'tray'; p.trayX = this._slotX(i); p.trayDY = this._slotCross(i); p.traySize = L.tps; });
       return;
     }
-    const slots = this._scatterSlots(order.length, rng);
-    order.forEach((p, i) => {
-      p.loc = 'board';
-      const c = this._clampLooseWorld(slots[i].x, slots[i].y);
-      p.x = c.x; p.y = c.y;
-    });
+    order.forEach((p) => { p.loc = 'board'; });
     this._order = order.slice();
+    this._scatterPieces(order, rng);   // spread over the free space, natural (random) layering
   }
 
   // ----- sprites & static assets
@@ -784,12 +1121,28 @@ export class PuzzleEngine {
     if (p.placed) return this._targetScreen(p);
     if (p.loc === 'tray') return this._trayScreen(p);
     const s = this._w2s(p.x, p.y);
-    return { x: s.x, y: s.y, size: this._L.pw * this._view.z };
+    return { x: s.x, y: s.y, size: this._restSize(p) };
   }
 
-  /** Clamp a loose piece center (world) so its body stays fully visible. */
-  _clampLooseWorld(wx, wy) {
-    const L = this._L, a = L.area, h = L.pw / 2 + 4;
+  /**
+   * Screen size of a resting loose piece: board size on (or near) the board; in a crowded scatter area
+   * it may rest smaller (L.looseScale) and grows to board size when lifted.
+   */
+  _restSize(p) {
+    const L = this._L;
+    if (L.expert || L.looseScale >= 0.999) return L.pw * this._view.z;
+    return this._overBoard(p) ? L.pw : L.pw * L.looseScale;
+  }
+
+  /** Is a loose piece's center on (or right next to) the board? */
+  _overBoard(p) {
+    const b = this._L.board, m = this._L.pw * 0.25;
+    return p.x > b.x - m && p.x < b.x + b.w + m && p.y > b.y - m && p.y < b.y + b.h + m;
+  }
+
+  /** Clamp a loose piece center (world) so its body stays fully inside the layout area. */
+  _clampLooseWorld(wx, wy, size = this._L.pw) {
+    const L = this._L, a = L.area, h = Math.min(size / 2 + 4, a.w / 2, a.h / 2);
     return { x: clamp(wx, a.x + h, a.x + a.w - h), y: clamp(wy, a.y + h, a.y + a.h - h) };
   }
 
@@ -1153,11 +1506,12 @@ export class PuzzleEngine {
       sy = clamp(sy, a.y + h, a.y + a.h - h);
     }
     const ww = this._s2w(sx, sy);
-    const c = this._clampLooseWorld(ww.x, ww.y);
     p.loc = 'board';
+    p.x = ww.x; p.y = ww.y;
+    const c = this._clampLooseWorld(ww.x, ww.y, this._restSize(p));
     p.x = c.x; p.y = c.y;
     this._order.push(p);
-    this._animate(p, from, () => { const s = this._w2s(p.x, p.y); return { x: s.x, y: s.y, size: L.pw * this._view.z }; }, SETTLE_MS, () => {
+    this._animate(p, from, () => { const s = this._w2s(p.x, p.y); return { x: s.x, y: s.y, size: this._restSize(p) }; }, SETTLE_MS, () => {
       this._dirtyScene = true;
     });
     this._emit('onDrop', p.id, { snapped: false });
@@ -1189,8 +1543,9 @@ export class PuzzleEngine {
       if (d.fromTray) { this._tray.unshift(p); p.loc = 'tray'; p.trayX = this._slotX(0); p.trayDY = this._slotCross(0); p.traySize = this._L.tps; }
       else {
         const w = this._s2w(d.x, d.y);
-        const c = this._clampLooseWorld(w.x, w.y);
-        p.loc = 'board'; p.x = c.x; p.y = c.y; this._order.push(p);
+        p.loc = 'board'; p.x = w.x; p.y = w.y;
+        const c = this._clampLooseWorld(w.x, w.y, this._restSize(p));
+        p.x = c.x; p.y = c.y; this._order.push(p);
       }
     }
     this._gesture = null;
@@ -1225,15 +1580,16 @@ export class PuzzleEngine {
     this._resizeRaf = requestAnimationFrame(() => { this._resizeRaf = 0; this._relayout(); });
   }
 
-  _relayout() {
+  _relayout(force = false) {
     if (this._destroyed || !this._started) return;
     const oldW = this._W, oldH = this._H, oldDpr = this._dpr;
     this._measure();
     if (this._W <= 0 || this._H <= 0) return;
     if (!this._built) { this._setup(); return; }
-    if (this._W === oldW && this._H === oldH && this._dpr === oldDpr) return;
+    if (!force && this._W === oldW && this._H === oldH && this._dpr === oldDpr) return;
     const st = this.step;
-    const wantLandscape = this._W > this._H * 1.05 && st.cols !== st.rows;
+    const C = this._contentRect();
+    const wantLandscape = C.w > C.h * 1.05 && st.cols !== st.rows;
     if (!this._interacted && this._placed === 0 && wantLandscape !== this._landscape) {
       this._setup();     // nothing touched yet: rebuild with the grid that suits the new orientation
       return;
@@ -1245,7 +1601,9 @@ export class PuzzleEngine {
     this._view = { z: 1, tx: 0, ty: 0 };
     const ratio = L.pw / old.pw;
     const mapBoard = (p) => {
-      const c = this._clampLooseWorld(L.board.x + (p.x - old.board.x) * ratio, L.board.y + (p.y - old.board.y) * ratio);
+      p.x = L.board.x + (p.x - old.board.x) * ratio;
+      p.y = L.board.y + (p.y - old.board.y) * ratio;
+      const c = this._clampLooseWorld(p.x, p.y, this._restSize(p));
       p.x = c.x; p.y = c.y;
     };
     if (L.expert) {
@@ -1263,26 +1621,8 @@ export class PuzzleEngine {
       }
       onBoard.forEach(mapBoard);
       if (scattered.length) {
-        const norm = (pts) => {
-          let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-          for (const q of pts) { x0 = Math.min(x0, q.x); y0 = Math.min(y0, q.y); x1 = Math.max(x1, q.x); y1 = Math.max(y1, q.y); }
-          return pts.map((q) => ({ u: x1 > x0 ? (q.x - x0) / (x1 - x0) : 0.5, v: y1 > y0 ? (q.y - y0) / (y1 - y0) : 0.5 }));
-        };
-        const slots = this._scatterSlots(scattered.length, G.mulberry32(G.mixSeed(this.seed, this._W, this._H)));
-        const ns = norm(slots), np = norm(scattered);
-        const free = new Set(scattered.map((_, i) => i));
-        // greedy nearest assignment, slots in reading order
-        const sIdx = slots.map((_, i) => i).sort((a, b) => (ns[a].v - ns[b].v) || (ns[a].u - ns[b].u));
-        for (const si of sIdx) {
-          let best = -1, bd = Infinity;
-          for (const pi of free) {
-            const dd = (ns[si].u - np[pi].u) ** 2 + (ns[si].v - np[pi].v) ** 2;
-            if (dd < bd) { bd = dd; best = pi; }
-          }
-          free.delete(best);
-          const c = this._clampLooseWorld(slots[si].x, slots[si].y);
-          scattered[best].x = c.x; scattered[best].y = c.y;
-        }
+        const prev = new Map(scattered.map((p) => [p, { x: p.x, y: p.y }]));
+        this._scatterPieces(scattered, G.mulberry32(G.mixSeed(this.seed, this._W, this._H)), prev);
       }
     }
     this._renderAssets(false);
@@ -1488,10 +1828,9 @@ export class PuzzleEngine {
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.save();
     if (L.expert) { c.beginPath(); c.rect(L.area.x, L.area.y, L.area.w, L.area.h); c.clip(); }
-    const size = L.pw * this._view.z;
     for (const p of this._order) {
       if (p.anim || (this._drag && this._drag.p === p)) continue;
-      const s = this._w2s(p.x, p.y);
+      const s = this._w2s(p.x, p.y), size = this._restSize(p);
       if (s.x < -size || s.y < -size || s.x > this._W + size || s.y > this._H + size) continue;
       this._drawPiece(c, p, s.x, s.y, size, 1);
     }
@@ -1509,8 +1848,10 @@ export class PuzzleEngine {
     c.shadowOffsetY = horiz ? -2 * dpr : 0;
     c.shadowOffsetX = horiz ? 0 : -2 * dpr;
     c.beginPath();
-    if (horiz) roundRectPath(c, t.x + 4, t.y + 2, t.w - 8, t.h + 30, 22);
-    else roundRectPath(c, t.x + 2, t.y + 4, t.w + 30, t.h - 8, 22);
+    // the panel runs off the container edge it touches; with an inset there it is rounded all around
+    const edge = horiz ? t.y + t.h >= this._H - 1 : t.x + t.w >= this._W - 1;
+    if (horiz) roundRectPath(c, t.x + 4, t.y + 2, t.w - 8, t.h - 2 + (edge ? 30 : -2), 22);
+    else roundRectPath(c, t.x + 2, t.y + 4, t.w - 2 + (edge ? 30 : -2), t.h - 8, 22);
     c.fillStyle = 'rgba(255,255,255,0.80)';
     c.fill();
     c.shadowColor = 'transparent';

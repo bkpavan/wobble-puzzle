@@ -34,12 +34,13 @@ const ACC = {
 };
 
 function shapes(extra) {
-  // Puzzle-piece body with four rounded tabs, drawn twice (outline pass + color pass).
-  return `<rect x="25" y="34" width="70" height="70" rx="15" ${extra}/>
+  // Puzzle-piece body: rounded square with a notch (blank) at the bottom and three tabs (top, left, right).
+  // Drawn twice (outline pass + color pass).
+  const body = 'M40 34 H80 Q95 34 95 49 V89 Q95 104 80 104 H71 A11 11 0 0 0 49 104 H40 Q25 104 25 89 V49 Q25 34 40 34 Z';
+  return `<path d="${body}" ${extra}/>
     <rect x="52" y="24" width="16" height="16" ${extra}/><circle cx="60" cy="25" r="12" ${extra}/>
     <rect x="14" y="62" width="16" height="14" ${extra}/><circle cx="16" cy="69" r="11.5" ${extra}/>
-    <rect x="90" y="62" width="16" height="14" ${extra}/><circle cx="104" cy="69" r="11.5" ${extra}/>
-    <rect x="53" y="98" width="14" height="14" ${extra}/><circle cx="60" cy="113" r="10.5" ${extra}/>`;
+    <rect x="90" y="62" width="16" height="14" ${extra}/><circle cx="104" cy="69" r="11.5" ${extra}/>`;
 }
 
 function svgMarkup(accessory) {
@@ -127,17 +128,17 @@ export function createWobble({ color = '#4AA3FF', accessory = null, size = 120 }
   }
 
   /** Show a speech bubble and (optionally) speak it. Resolves when finished talking. */
-  function say(text, { speak: doSpeak = true } = {}) {
+  function say(text, { speak: doSpeak = true, side = false } = {}) {
     if (dead) return Promise.resolve();
     clearTimeout(bubbleTimer);
     hideBubble(bubble);
     const b = document.createElement('div');
-    b.className = 'wb-bubble';
+    b.className = 'wb-bubble' + (side ? ' wb-bubble-side' : '');
     b.setAttribute('role', 'status');
     b.textContent = text;
     el.append(b);
     bubble = b;
-    placeBubble(b);
+    if (!side) placeBubble(b);
     const readMs = Math.min(5200, 1300 + text.length * 55);
     const talk = doSpeak ? speak(text) : Promise.resolve();
     const minShow = new Promise((r) => setTimeout(r, readMs));

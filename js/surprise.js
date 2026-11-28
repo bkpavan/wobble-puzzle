@@ -126,7 +126,7 @@ const EFFECTS = {
     const t = o.targetEl || layer.parentElement;
     if (t) {
       const lr = t.getBoundingClientRect();
-      t.style.transformOrigin = `${ir.left - lr.left + ir.width / 2}px ${ir.top - lr.top + ir.height / 2}px`;
+      t.style.transformOrigin = `${((ir.left + ir.width / 2 - lr.left) / lr.width) * 100}% ${((ir.top + ir.height / 2 - lr.top) / lr.height) * 100}%`;
       t.classList.remove('sp-wiggle'); void t.offsetWidth; t.classList.add('sp-wiggle');
       setTimeout(() => t.classList.remove('sp-wiggle'), 2700);
     }
@@ -138,7 +138,7 @@ const EFFECTS = {
     const cx = ir.left - lr.left + ir.width / 2, cy = ir.top - lr.top + ir.height / 2;
     if (t) {
       const r = t.getBoundingClientRect();
-      t.style.transformOrigin = `${ir.left - r.left + ir.width / 2}px ${ir.top - r.top + ir.height * 0.9}px`;
+      t.style.transformOrigin = `${((ir.left + ir.width / 2 - r.left) / r.width) * 100}% ${((ir.top + ir.height * 0.9 - r.top) / r.height) * 100}%`;
       t.classList.remove('sp-achoo'); void t.offsetWidth; t.classList.add('sp-achoo');
       setTimeout(() => t.classList.remove('sp-achoo'), 2500);
     }

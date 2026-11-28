@@ -17,6 +17,7 @@
     font: 900 15px ui-rounded, system-ui, sans-serif; box-shadow: 0 5px 0 #2478D6; touch-action: none; }
   .bottom button[hidden] { display: none; }
   body.nobars .top, body.nobars .bottom { display: none; }
+  .inset { position: absolute; pointer-events: none; background: repeating-linear-gradient(45deg, rgba(255,92,92,.10) 0 8px, rgba(255,92,92,.18) 8px 16px); }
 </style>
 </head>
 <body>
@@ -140,6 +141,17 @@ const engine = new PuzzleEngine(document.getElementById('host'), {
   onComplete: () => { events.push({ type: 'complete', t: performance.now() }); count.textContent = 'Done!'; },
 });
 engine.start();
+// ?pad=top,right,bottom,left → engine.setPadding() (as play.js does for its toolbar / mascot), shown hatched
+if (q.get('pad')) {
+  const [top, right, bottom, left] = q.get('pad').split(',').map(Number);
+  engine.setPadding({ top, right, bottom, left });
+  const host = document.getElementById('host');
+  const zone = (css) => { const d = document.createElement('div'); d.className = 'inset'; d.style.cssText = css; host.appendChild(d); };
+  if (top) zone(`left:0;right:0;top:0;height:${top}px`);
+  if (bottom) zone(`left:0;right:0;bottom:0;height:${bottom}px`);
+  if (left) zone(`left:0;top:0;bottom:0;width:${left}px`);
+  if (right) zone(`right:0;top:0;bottom:0;width:${right}px`);
+}
 count.textContent = `0 / ${engine.getState().total}`;
 if (q.get('test') === '1') window.engine = engine;
 

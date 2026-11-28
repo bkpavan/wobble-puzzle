@@ -185,8 +185,11 @@ async function celebrate(query, name, { watch = false } = {}) {
     await p.waitForTimeout(100);
   }
   assert.ok(seen.has('buttons'), 'reached buttons; saw ' + [...seen]);
-  await p.waitForTimeout(1500);
+  await p.waitForTimeout(1800);
   await shot(p, `${name}-buttons-final`);
+  const zr = await p.evaluate(() => document.querySelector('[data-zoom]').querySelector('canvas').getBoundingClientRect().toJSON());
+  const nb = await p.locator('[data-testid="celebrate-next"]').boundingBox();
+  assert.ok(nb.y > 400);
   return { p, stages, total: Date.now() - t0 };
 }
 
@@ -237,6 +240,53 @@ await test('celebration: auto-reveal when just watching, shiny sticker visible',
   await p.waitForSelector('.cel[data-stage="buttons"]', { timeout: 10000 });
   await p.click('[data-testid="celebrate-stickers"]');
   assert.equal((await p.evaluate(() => window.__routerCalls)).at(-1).name, 'stickers');
+  await p.close();
+});
+
+
+await test('progress bar for >12 pieces, icons for <=12', async () => {
+  const p = await playTo('view=play&step=8');
+  await p.evaluate(() => { for (let i = 0; i < 20; i++) window.__wobble.engine.snap(); });
+  await p.waitForTimeout(600);
+  await shot(p, 'play-step8-bar');
+  assert.equal(await p.locator('.play-bar').isVisible(), true);
+  assert.equal(await p.locator('.pp-seg').count(), 0);
+  const c = await p.locator('.play-count').boundingBox(); const sb = await p.locator('[data-testid="play-sound"]').boundingBox();
+  assert.ok(c.x + c.width <= sb.x, 'count does not run under the sound button');
+  await p.close();
+  const q = await playTo('view=play&step=4');
+  assert.equal(await q.locator('.pp-seg').count(), 12);
+  assert.equal(await q.locator('.play-bar').isVisible(), false);
+  await q.close();
+});
+
+const landCtx = await browser.newContext({ ...devices['iPhone 13 landscape'], viewport: { width: 844, height: 390 } });
+await test('landscape: slim rail, engine gets full height, celebration side by side', async () => {
+  const p = await landCtx.newPage();
+  p.on('console', (m) => { if (m.type() === 'error') errors.push('landscape: ' + m.text()); });
+  p.on('pageerror', (e) => errors.push('landscape: ' + e.message));
+  await p.goto(BASE + '?view=play&step=9&unlock=10');
+  await p.waitForSelector('.play-engine canvas');
+  await p.waitForTimeout(500);
+  const eb = await p.locator('.play-engine').boundingBox();
+  assert.ok(eb.height > 350, 'engine height ' + eb.height);
+  assert.ok(eb.x < 150, 'rail is slim, engine x=' + eb.x);
+  await shot(p, 'landscape-play');
+  await p.evaluate(() => { const e = window.__wobble.engine; e.__debugPlaceAll(40); });
+  await p.waitForTimeout(800);
+  await shot(p, 'landscape-play-wobble-bubble');
+  await p.evaluate(() => { const e = window.__wobble.engine; e.__debugPlaceAll(1); e.snap(); });
+  for (let i = 0; i < 200; i++) {
+    const st = await p.evaluate(() => document.querySelector('.cel')?.dataset.stage || '');
+    if (st === 'joke-wait' && i % 7 === 0) await p.click('.cel-tapme', { force: true, timeout: 1500 }).catch(() => {});
+    if (['joke-wait', 'present', 'banner', 'buttons'].includes(st)) { await p.waitForTimeout(st === 'buttons' ? 1800 : 400); await shot(p, 'landscape-cel-' + st); }
+    if (st === 'buttons') break;
+    if (st === 'present') await p.click('.cel-gift', { force: true, timeout: 1500 }).catch(() => {});
+    await p.waitForTimeout(150);
+  }
+  const pic = await p.evaluate(() => { const e = window.__wobble.engine; return e.getImageRect(); });
+  const nb = await p.locator('[data-testid="celebrate-next"]').boundingBox();
+  assert.ok(nb.x > 400, 'buttons in the right column');
   await p.close();
 });
 

@@ -9,7 +9,7 @@ import { getStep } from '../levels.js';
 import { state } from '../state.js';
 
 /** Timings in ms (exported so tests can see them). */
-export const TIMING = { fanfare: 1100, jokeAutoReveal: 8000, presentAutoOpen: 3500, stickerHold: 1000, banner: 2200 };
+export const TIMING = { fanfare: 600, surprise: 2000, jokeAutoReveal: 5000, presentAutoOpen: 1800, stickerHold: 900, banner: 2200 };
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -59,17 +59,53 @@ export function runCelebration(root, { engine, picture, step, result }) {
   const out = new Promise((r) => { resolveAction = r; });
   const cleanups = [];
 
+  // ----- geometry: zoom the finished picture up and carve out a stage for everything else -----
   const rr = root.getBoundingClientRect();
-  const ir = (engine && engine.getImageRect && engine.getImageRect()) || { left: rr.left, top: rr.top, width: rr.width, height: rr.height * 0.6 };
-  const pic = { left: ir.left - rr.left, top: ir.top - rr.top, width: ir.width, height: ir.height };
-  const stageTop = Math.min(pic.top + pic.height + 4, rr.height - 220);
-  const stageH = rr.height - stageTop;
+  const ir0 = (engine && engine.getImageRect && engine.getImageRect()) || { left: rr.left, top: rr.top, width: rr.width, height: rr.height * 0.6 };
+  const landscape = rr.width > rr.height * 1.1;
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:absolute;visibility:hidden;height:env(safe-area-inset-top,0px);width:env(safe-area-inset-left,0px)';
+  root.append(probe);
+  const safeTop = probe.offsetHeight, safeLeft = probe.offsetWidth;
+  probe.remove();
+  const zoomEl = root.querySelector('[data-zoom]');
+  let s = 1, cx = ir0.left - rr.left + ir0.width / 2, cy = ir0.top - rr.top + ir0.height / 2;
+  if (zoomEl) {
+    if (landscape) {
+      const availW = rr.width * 0.56, availH = rr.height - safeTop - 16;
+      s = clamp(Math.min(availW / ir0.width, availH / ir0.height), 0.6, 2);
+      cx = safeLeft + 8 + availW / 2 + (availW - ir0.width * s) / 2 * 0 ;
+      cx = Math.max(safeLeft + 8 + (ir0.width * s) / 2, availW / 2);
+      cy = rr.height / 2;
+    } else {
+      const availW = rr.width * 0.9, availH = rr.height - safeTop - 12 - 300;
+      s = clamp(Math.min(availW / ir0.width, availH / ir0.height), 0.6, 2);
+      cx = rr.width / 2;
+      cy = safeTop + 12 + (ir0.height * s) / 2;
+    }
+  }
+  const curCx = ir0.left - rr.left + ir0.width / 2, curCy = ir0.top - rr.top + ir0.height / 2;
+  const pic = { left: cx - (ir0.width * s) / 2, top: cy - (ir0.height * s) / 2, width: ir0.width * s, height: ir0.height * s };
+  const ir = { left: pic.left + rr.left, top: pic.top + rr.top, width: pic.width, height: pic.height, crop: ir0.crop };
+  let sx0 = 0, sw = rr.width, st, sh;
+  if (landscape) { sx0 = pic.left + pic.width + 14; sw = rr.width - sx0 - 12; st = safeTop + 4; sh = rr.height - st - 6; }
+  else { st = pic.top + pic.height + 10; sh = rr.height - st; }
+  const scx = sx0 + sw / 2;
+  if (zoomEl) {
+    const zr = zoomEl.getBoundingClientRect();
+    zoomEl.style.transformOrigin = `${ir0.left + ir0.width / 2 - zr.left}px ${ir0.top + ir0.height / 2 - zr.top}px`;
+    zoomEl.classList.add('cel-zoom');
+    requestAnimationFrame(() => { zoomEl.style.transform = `translate(${cx - curCx}px, ${cy - curCy}px) scale(${s})`; });
+    cleanups.push(() => { zoomEl.style.transform = ''; zoomEl.classList.remove('cel-zoom'); });
+  }
 
   // ----- DOM -----
   const el = mk('div', 'cel');
   const tap = mk('div', 'cel-tap');
   const fx = mk('div', 'fn-layer cel-fx');
-  const wob = createWobble({ color: state.profile?.color || '#4AA3FF', accessory: state.profile?.accessory || null, size: clamp(Math.min(96, (stageH - 70) / 1.25), 64, 100) });
+  const actionsH = landscape ? 150 : 170;
+  const wobSize = landscape ? 66 : clamp((sh - actionsH - 24) / 1.25, 56, 96);
+  const wob = createWobble({ color: state.profile?.color || '#4AA3FF', accessory: state.profile?.accessory || null, size: wobSize });
   const wobBox = mk('div', 'cel-wob');
   wobBox.append(wob.el);
   const tapMe = mk('button', 'cel-tapme', 'Tap me!');
@@ -77,6 +113,7 @@ export function runCelebration(root, { engine, picture, step, result }) {
   const gift = mk('button', 'cel-gift', GIFT);
   gift.type = 'button'; gift.hidden = true; gift.setAttribute('aria-label', 'Open the present');
   const actions = mk('div', 'cel-actions');
+  actions.style.left = sx0 + 'px'; actions.style.width = sw + 'px'; actions.style.right = 'auto';
   const nextBtn = mk('button', 'fn-btn fn-next');
   nextBtn.type = 'button'; nextBtn.dataset.testid = 'celebrate-next';
   const label = result.breakDue ? 'Break time' : 'Next picture';
@@ -93,17 +130,18 @@ export function runCelebration(root, { engine, picture, step, result }) {
   el.append(tap, fx, wobBox, tapMe, gift, actions);
   root.append(el);
   el.dataset.stage = 'start';
+  if (landscape) el.classList.add('cel-land');
 
-  const setStage = (s) => { el.dataset.stage = s; };
-  const wobSize = parseFloat(wob.el.style.getPropertyValue('--wb-size'));
+  const setStage = (v) => { el.dataset.stage = v; };
   const placeWob = (x, y, scale = 1) => { wobBox.style.transform = `translate(${x}px, ${y}px) scale(${scale})`; };
-  const stageX = rr.width / 2 - wobSize / 2;
-  const stageY = Math.min(rr.height - wobSize * 1.25 - 14, stageTop + stageH * 0.42);
+  const wobH = wobSize * 1.25;
+  const stageX = scx - wobSize / 2;
+  const stageY = Math.min(rr.height - wobH - 14, st + Math.max(landscape ? 110 : 100, sh * 0.42));
   placeWob(stageX, stageY);
-  wobBox.style.width = wobSize + 'px'; wobBox.style.height = wobSize * 1.25 + 'px';
-  // buttons live at the bottom; the gift in the stage centre
-  const giftSize = clamp(stageH - 40, 70, 120);
-  gift.style.cssText = `width:${giftSize}px;height:${giftSize}px;left:${rr.width / 2 - giftSize / 2}px;top:${stageTop + (stageH - giftSize) / 2}px`;
+  wobBox.style.width = wobSize + 'px'; wobBox.style.height = wobH + 'px';
+  const giftSize = clamp(sh * 0.4, 70, 120);
+  const gcy = st + sh * 0.45;
+  gift.style.cssText = `width:${giftSize}px;height:${giftSize}px;left:${scx - giftSize / 2}px;top:${gcy - giftSize / 2}px`;
 
   // ----- tap-to-skip plumbing -----
   let waiters = [];
@@ -119,16 +157,17 @@ export function runCelebration(root, { engine, picture, step, result }) {
     sfx('complete');
     wob.mood('cheer');
     wob.say('You did it!', { speak: true });
-    confettiBurst(fx, { x: rr.width * 0.2, y: rr.height * 0.55, count: 60, spread: 1.6, power: 1.2 });
-    confettiBurst(fx, { x: rr.width * 0.8, y: rr.height * 0.55, count: 60, spread: 1.6, power: 1.2 });
-    confettiBurst(fx, { x: rr.width / 2, y: pic.top + pic.height * 0.4, count: 90, power: 1.1 });
+    confettiBurst(fx, { x: rr.width * 0.2, y: rr.height * 0.5, count: 60, spread: 1.6, power: 1.2 });
+    confettiBurst(fx, { x: rr.width * 0.8, y: rr.height * 0.5, count: 60, spread: 1.6, power: 1.2 });
+    confettiBurst(fx, { x: pic.left + pic.width / 2, y: pic.top + pic.height * 0.4, count: 90, power: 1.1 });
     await guard(wait(TIMING.fanfare));
   }
 
   async function stageSurprise() {
     setStage('surprise');
     cancelSpeech();
-    await guard(runSurprise(fx, { imageRect: ir, faces: picture.faces || [], kind: picture.kind || 'photo', targetEl: el.parentElement && el.parentElement.querySelector('[data-wiggle]') || undefined, color: state.profile?.color }));
+    const run = runSurprise(fx, { imageRect: ir, faces: picture.faces || [], kind: picture.kind || 'photo', targetEl: root.querySelector('[data-wiggle]') || undefined, color: state.profile?.color });
+    await guard(Promise.race([run, wait(TIMING.surprise)]));
   }
 
   async function stageJoke() {
@@ -138,36 +177,31 @@ export function runCelebration(root, { engine, picture, step, result }) {
     seen.push(joke.id);
     el.dataset.joke = joke.id;
     wob.mood('wave');
-    wobBox.classList.add('cel-wob-in');
     placeWob(stageX, stageY);
-    await guard(wob.say(joke.setup));
-    if (!alive()) return;
-    wob.mood('idle');
-    cancelSpeech();
+    wob.say(joke.setup);
     tapMe.hidden = false;
-    tapMe.style.left = rr.width / 2 + wobSize * 0.55 + 'px';
-    tapMe.style.top = stageY + wobSize * 0.45 + 'px';
+    tapMe.style.left = scx + wobSize * 0.5 + 'px';
+    tapMe.style.top = stageY + wobH * 0.45 + 'px';
     setStage('joke-wait');
     sfx('pop');
     await Promise.race([nextTap(), new Promise((r) => { tapMe.addEventListener('click', r, { once: true }); }), wait(TIMING.jokeAutoReveal)]);
     if (!alive()) return;
+    cancelSpeech();
     tapMe.hidden = true;
     setStage('joke-punch');
     wob.mood('laugh');
     sfx('giggle');
-    const talk = wob.say(joke.punchline);
-    await guard(talk);
+    await guard(wob.say(joke.punchline));
     if (!alive()) return;
     cancelSpeech();
     wob.mood('laugh');
-    await guard(wait(500));
+    await guard(wait(400));
   }
 
   async function stagePresent() {
     setStage('present');
     wob.mood('idle');
-    // move Wobble to the side so the present is the star
-    placeWob(rr.width * 0.12, stageY, 0.9);
+    placeWob(sx0 + sw * 0.05, stageY, 0.9);
     gift.hidden = false;
     gift.classList.add('cel-gift-in');
     sfx('pop');
@@ -176,34 +210,35 @@ export function runCelebration(root, { engine, picture, step, result }) {
     setStage('sticker');
     gift.classList.add('cel-gift-open');
     sfx('sticker');
-    confettiBurst(fx, { x: rr.width / 2, y: stageTop + stageH / 2, count: 50, power: 0.8 });
+    confettiBurst(fx, { x: scx, y: gcy, count: 50, power: 0.8 });
     wob.mood('cheer');
-    const sticker = getSticker(result.stickerId) || { emoji: '⭐', name: 'Star' };
-    const sz = clamp(stageH + 20, 110, 150);
-    const st = mk('div', 'cel-sticker' + (result.shiny ? ' cel-shiny' : ''),
+    let sticker = null;
+    try { sticker = getSticker(result.stickerId); } catch (e) { /* ignore */ }
+    sticker = sticker || { emoji: '⭐', name: 'Star' };
+    const sz = clamp(sh * 0.42, 100, 140);
+    const st2 = mk('div', 'cel-sticker' + (result.shiny ? ' cel-shiny' : ''),
       `<div class="cel-sticker-in"><span class="cel-sticker-emoji">${sticker.emoji}</span>${result.shiny ? '<i class="cel-shine"></i>' : ''}</div>`);
-    st.style.cssText = `width:${sz}px;height:${sz}px;left:${rr.width / 2 - sz / 2}px;top:${stageTop + stageH / 2 - sz / 2}px`;
-    st.setAttribute('aria-label', `New sticker: ${sticker.name}`);
-    el.append(st);
+    st2.style.cssText = `width:${sz}px;height:${sz}px;left:${scx - sz / 2}px;top:${gcy - sz / 2}px`;
+    st2.style.setProperty('--emoji', sz * 0.52 + 'px');
+    st2.setAttribute('aria-label', `New sticker: ${sticker.name}`);
+    el.append(st2);
     if (result.shiny) setTimeout(() => sfx('unlock'), 300);
     await guard(wait(TIMING.stickerHold));
     if (!alive()) return;
-    // reveal the buttons (so the sticker has somewhere to fly), then fly
     actions.classList.add('cel-actions-in');
     await wait(150);
     const target = bookBtn.getBoundingClientRect();
     const tx = target.left - rr.left + target.width / 2, ty = target.top - rr.top + target.height / 2;
-    const sx = rr.width / 2, sy = stageTop + stageH / 2;
     sfx('whoosh');
     gift.classList.add('cel-gift-out');
     const dur = reduced() ? 250 : 750;
-    const anim = st.animate([
+    const anim = st2.animate([
       { transform: 'translate(0,0) scale(1) rotate(0deg)', opacity: 1, offset: 0 },
-      { transform: `translate(${(tx - sx) * 0.4}px, ${(ty - sy) * 0.4 - 50}px) scale(.7) rotate(160deg)`, opacity: 1, offset: 0.5 },
-      { transform: `translate(${tx - sx}px, ${ty - sy}px) scale(.22) rotate(340deg)`, opacity: 0.9, offset: 1 },
+      { transform: `translate(${(tx - scx) * 0.4}px, ${(ty - gcy) * 0.4 - 50}px) scale(.7) rotate(160deg)`, opacity: 1, offset: 0.5 },
+      { transform: `translate(${tx - scx}px, ${ty - gcy}px) scale(.22) rotate(340deg)`, opacity: 0.9, offset: 1 },
     ], { duration: dur, easing: 'cubic-bezier(.5,0,.7,.6)', fill: 'forwards' });
     await anim.finished.catch(() => {});
-    st.remove();
+    st2.remove();
     if (!alive()) return;
     sfx('pop');
     bookBtn.classList.add('fn-bump');
@@ -231,17 +266,21 @@ export function runCelebration(root, { engine, picture, step, result }) {
   async function stageButtons() {
     setStage('buttons');
     actions.classList.add('cel-actions-in');
-    // Wobble hops to the corner of the picture and dances
-    placeWob(pic.left + pic.width - wobSize * 0.95, pic.top + pic.height - wobSize * 1.05, 0.9);
+    // Wobble stands just above the buttons (never over the picture)
+    const abh = actions.offsetHeight || actionsH;
+    const fy = rr.height - abh - wobH * 0.9 - 4;
+    placeWob(scx - wobSize / 2, Math.max(st + 2, fy), 0.9);
     wob.mood('dance');
-    await wait(800);
-    if (!alive()) return;
-    wob.say(result.breakDue ? 'Time to stretch!' : 'Ready for another?', { speak: true });
     const choose = (a) => () => { sfx('tap'); cancelSpeech(); resolveAction(a); };
     nextBtn.addEventListener('click', choose(result.breakDue ? 'break' : 'next'));
     bookBtn.addEventListener('click', choose('stickers'));
     homeBtn.addEventListener('click', choose('home'));
     tap.style.pointerEvents = 'none';
+    const room = fy - st;
+    const msg = result.breakDue ? 'Time to stretch!' : 'Ready for another?';
+    await wait(800);
+    if (!alive()) return;
+    if (room > 64) wob.say(msg, { speak: true }); else speak(msg);
   }
 
   (async () => {

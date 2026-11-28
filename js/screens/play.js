@@ -53,23 +53,23 @@ export function mount(root, params = {}) {
   const step = getStep(stepNum);
 
   const wrap = h('div', 'play');
-  const top = h('div', 'play-top');
   const backBtn = btn('fn-back', ICONS.back, 'Back', 'play-back');
   const prog = h('div', 'play-prog');
   const progPieces = h('div', 'play-pieces');
+  const progBar = h('div', 'play-bar', '<i></i>');
   const progText = h('div', 'play-count', '0/0');
-  prog.append(progPieces, progText);
+  prog.append(progPieces, progBar, progText);
   const soundBtn = btn('fn-sound', '', 'Sound', 'play-sound');
-  top.append(backBtn, prog, soundBtn);
   const stage = h('div', 'play-stage');
+  stage.dataset.zoom = '1';
   const host = h('div', 'play-engine');
   host.dataset.wiggle = '1';
   stage.append(host);
-  const bottom = h('div', 'play-bottom');
   const tools = h('div', 'play-tools');
   const corner = h('div', 'play-wobble');
-  bottom.append(tools, corner);
-  wrap.append(top, stage, bottom);
+  backBtn.classList.add('g-back'); prog.classList.add('g-prog'); soundBtn.classList.add('g-sound');
+  stage.classList.add('g-stage'); tools.classList.add('g-tools'); corner.classList.add('g-wob');
+  wrap.append(backBtn, prog, soundBtn, stage, tools, corner);
   root.append(wrap);
 
   const wob = createWobble({ color: state.profile?.color || '#4AA3FF', accessory: state.profile?.accessory || null, size: 74 });
@@ -103,20 +103,18 @@ export function mount(root, params = {}) {
   // ----- progress row -----
   let segs = 0;
   function buildProgress(total) {
-    segs = Math.min(total, 12);
+    const icons = total <= 12;
+    prog.classList.toggle('play-prog-bar', !icons);
+    segs = icons ? total : 0;
     progPieces.innerHTML = '';
-    for (let i = 0; i < segs; i++) {
-      const s = h('span', 'pp-seg', SVG(PIECE, 22));
-      progPieces.append(s);
-    }
+    for (let i = 0; i < segs; i++) progPieces.append(h('span', 'pp-seg', SVG(PIECE, 22)));
     setProgress(0, total);
   }
   function setProgress(placed, total) {
-    const fill = total ? Math.floor((placed / total) * segs + (placed === total ? 0.0001 : 0)) : 0;
     [...progPieces.children].forEach((c, i) => {
-      const on = i < fill;
-      if (on && !c.classList.contains('pp-on')) { c.classList.add('pp-on'); c.classList.remove('pp-pop'); void c.offsetWidth; c.classList.add('pp-pop'); }
+      if (i < placed && !c.classList.contains('pp-on')) { c.classList.add('pp-on'); c.classList.remove('pp-pop'); void c.offsetWidth; c.classList.add('pp-pop'); }
     });
+    progBar.firstChild.style.transform = `scaleX(${total ? placed / total : 0})`;
     progText.textContent = `${placed}/${total}`;
   }
 
@@ -125,7 +123,7 @@ export function mount(root, params = {}) {
   function scheduleGag() {
     gagTimer = later(() => {
       if (!finished) {
-        if (Math.random() < 0.5) { wob.mood('sneeze'); later(() => sfx('sneeze'), 650); } else { wob.mood('trip'); wob.say('Whoops!', { speak: false }); later(() => sfx('boing'), 900); }
+        if (Math.random() < 0.5) { wob.mood('sneeze'); later(() => sfx('sneeze'), 650); } else { wob.mood('trip'); wob.say('Whoops!', { speak: false, side: true }); later(() => sfx('boing'), 900); }
       }
       scheduleGag();
     }, 36000 + Math.random() * 8000);
@@ -138,16 +136,16 @@ export function mount(root, params = {}) {
     setProgress(placed, total);
     if (!total || placed >= total) return;
     const remaining = total - placed;
-    if (!halfDone && placed * 2 >= total) { halfDone = true; wob.mood('gasp'); wob.say('Halfway!'); }
-    else if (remaining === 2) { wob.mood('dance'); wob.say('Almost there!'); }
-    else if (remaining === 1) { wob.mood('cheer'); wob.say('One more!'); }
-    else if (snaps % 4 === 0) { wob.mood('cheer'); wob.say(CHEERS[snaps % CHEERS.length], { speak: false }); }
+    if (!halfDone && placed * 2 >= total) { halfDone = true; wob.mood('gasp'); wob.say('Halfway!', { side: true }); }
+    else if (remaining === 2) { wob.mood('dance'); wob.say('Almost there!', { side: true }); }
+    else if (remaining === 1) { wob.mood('cheer'); wob.say('One more!', { side: true }); }
+    else if (snaps % 4 === 0) { wob.mood('cheer'); wob.say(CHEERS[snaps % CHEERS.length], { speak: false, side: true }); }
   }
   function onDrop(id, info) {
     if (info && info.snapped) return;
     sfx('drop');
     const now = Date.now();
-    if (now - lastOops > 14000 && Math.random() < 0.2) { lastOops = now; wob.mood('oops'); wob.say('Hmm...', { speak: false }); }
+    if (now - lastOops > 14000 && Math.random() < 0.2) { lastOops = now; wob.mood('oops'); wob.say('Hmm...', { speak: false, side: true }); }
   }
 
   async function onComplete() {
@@ -214,8 +212,9 @@ export function mount(root, params = {}) {
         zoom.addEventListener('click', () => { sfx('tap'); engine.resetZoom(); });
         tools.append(edges, zoom);
       }
+      requestAnimationFrame(() => { const a = tools.getBoundingClientRect(), b = corner.getBoundingClientRect(); const gap = b.left - a.right - 16; corner.style.setProperty('--bubble-max', Math.max(120, Math.min(220, gap > 0 ? gap : 150)) + 'px'); });
       wob.mood('wave');
-      wob.say(stepNum <= 2 ? 'Drag each piece to where it fits!' : "Let's puzzle!");
+      wob.say(stepNum <= 2 ? 'Drag each piece to where it fits!' : "Let's puzzle!", { side: true });
       scheduleGag();
     } catch (e) {
       console.error(e);

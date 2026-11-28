@@ -128,9 +128,11 @@ async function dragPieceTo(cdp, page, p, tx, ty, opts = {}) {
   const g = await grabPoint(page, p);
   if (!g) throw new Error(`cannot grab piece ${p.id}`);
   const fromTray = p.inTray;
-  // the finger keeps its spot on the piece (board pieces); tray pieces re-center under the finger
+  // the finger keeps its spot on the piece (board pieces); tray pieces re-center under the finger.
+  // A lifted piece grows to board size × 1.06 (loose pieces may rest smaller than board size).
+  const cell = await page.evaluate(() => { const e = window.engine; return e.getImageRect().width / e.getState().cols; });
   const ox = fromTray ? 0 : p.x - g.x, oy = fromTray ? 0 : p.y - g.y;
-  const scale = fromTray ? 1 : 1.06;
+  const scale = fromTray ? 1 : (cell * 1.06) / p.size;
   await touchDrag(cdp, page, g, { x: tx - ox * scale, y: ty - oy * scale + TOUCH_LIFT }, { steps: fromTray ? 24 : 14, ...opts });
   await page.waitForTimeout(260);
 }
@@ -200,7 +202,9 @@ async function testStep(page, cdp, port, step) {
   // it can be picked up again from where it lies and snapped (mouse, no finger lift)
   await clearEvents(page);
   const g2 = await grabPoint(page, q2);
-  await mouseDrag(page, g2, { x: q2.targetX + (g2.x - q2.x) * 1.06, y: q2.targetY + (g2.y - q2.y) * 1.06 });
+  const cell2 = await page.evaluate(() => { const e = window.engine; return e.getImageRect().width / e.getState().cols; });
+  const k2 = (cell2 * 1.06) / q2.size;
+  await mouseDrag(page, g2, { x: q2.targetX + (g2.x - q2.x) * k2, y: q2.targetY + (g2.y - q2.y) * k2 });
   await page.waitForTimeout(260);
   st = await state(page);
   check(st.pieces[p2.id].placed, 'mouse drag of a dropped piece snaps it');
@@ -376,7 +380,8 @@ async function testOrientation(page, cdp, port) {
   const ir = await page.evaluate(() => window.engine.getImageRect());
   check(ir.left < landscape.width / 2, 'landscape: board on the left', ir);
   const loose = st.pieces.filter((p) => !p.placed && p.id !== c.id);
-  check(loose.every((p) => p.x > ir.left + ir.width), 'landscape: scattered pieces on the right');
+  const onBoardRect = loose.filter((p) => p.x + p.size / 2 > ir.left && p.x - p.size / 2 < ir.left + ir.width && p.y + p.size / 2 > ir.top && p.y - p.size / 2 < ir.top + ir.height);
+  check(onBoardRect.length === 0 && loose.some((p) => p.x > ir.left + ir.width), 'landscape: scattered pieces beside the board (mostly right), none on it', onBoardRect.map((p) => p.id));
   await page.screenshot({ path: path.join(shots, 'engine-step6-landscape.png') });
   // keep playing in landscape
   const d = pickLoose(st, [c.id]);
@@ -499,6 +504,120 @@ async function testLayoutAllSteps(page, port) {
   await page.setViewportSize(portrait);
 }
 
+/** Loose pieces resting on the board area: their bodies, visibility (real outlines), board overlap. */
+async function looseReport(page) {
+  return page.evaluate(() => {
+    const e = window.engine, st = e.getState(), ir = e.getImageRect();
+    const vis = new Map(e.__debugVisibility().map((v) => [v.id, v.vis]));
+    const loose = st.pieces.filter((p) => !p.placed && !p.inTray);
+    const overBoard = loose.filter((p) => p.x + p.size / 2 > ir.left && p.x - p.size / 2 < ir.left + ir.width && p.y + p.size / 2 > ir.top && p.y - p.size / 2 < ir.top + ir.height).map((p) => p.id);
+    const minVis = Math.min(1, ...loose.map((p) => vis.get(p.id) ?? 1));
+    const onTarget = loose.filter((p) => Math.hypot(p.x - p.targetX, p.y - p.targetY) < st.pieces[0].size * 0.5).map((p) => p.id);
+    return { frac: ir.width / innerWidth, ir, minVis, overBoard, onTarget, loose: loose.map((p) => ({ id: p.id, x: p.x, y: p.y, size: p.size })), placed: st.placed, total: st.total };
+  });
+}
+
+/** Real-outline overlap stats of the resting scatter + how "grid-like" it is (share of aligned neighbor pairs). */
+async function scatterReport(page) {
+  return page.evaluate(() => {
+    const e = window.engine, st = e.getState();
+    const s = e.__debugScatterStats();
+    const ir = e.getImageRect();
+    const loose = st.pieces.filter((p) => !p.placed && !p.inTray);
+    let near = 0, aligned = 0;
+    for (let i = 0; i < loose.length; i++) for (let j = i + 1; j < loose.length; j++) {
+      const a = loose[i], b = loose[j];
+      if (Math.hypot(a.x - b.x, a.y - b.y) > 2.2 * Math.max(a.size, b.size)) continue;
+      near++;
+      if (Math.abs(a.x - b.x) < 0.75 || Math.abs(a.y - b.y) < 0.75) aligned++;
+    }
+    const left = loose.filter((p) => p.x < ir.left).length, right = loose.filter((p) => p.x > ir.left + ir.width).length;
+    return { ...s, aligned: near ? aligned / near : 0, left, right, scale: e._L.looseScale };
+  });
+}
+
+/** The lead's layout targets on the play-screen sizes (390×700 portrait, 740×390 landscape with a left rail). */
+async function testPlaySize(page, cdp, port) {
+  current = 'play size';
+  console.log('- play sizes 390x700 / 740x390: board share, overlap, scatter, padding');
+  const keep = page.viewportSize();
+  const sizes = [[390, 700, (s) => (s <= 2 ? [0.80, 0.93] : s <= 5 ? [0.85, 0.93] : s === 6 ? [0.73, 0.80] : [0.75, 0.93])], [740, 390, () => [0.40, 0.56]]];
+  for (const [W, H, range] of sizes) {
+    await page.setViewportSize({ width: W, height: H });
+    for (let step = 1; step <= 8; step++) {
+      const tag = `${W}x${H} step ${step}`;
+      await load(page, port, step, 11, '&bars=0&art=space/whale-bath');
+      const r = await looseReport(page);
+      const [lo, hi] = range(step);
+      check(r.frac >= lo - 0.002 && r.frac <= hi + 0.002, `${tag}: board ${(r.frac * 100).toFixed(0)}% of the width (${lo * 100}–${hi * 100}%)`, r.frac);
+      check(r.overBoard.length === 0 && r.onTarget.length === 0, `${tag}: no loose piece on the board or its target`, r);
+      const off = r.loose.filter((p) => p.x - p.size / 2 < 0 || p.x + p.size / 2 > W || p.y - p.size / 2 < 0 || p.y + p.size / 2 > H);
+      check(off.length === 0, `${tag}: loose pieces fully on screen`, off.map((p) => p.id));
+      const sc = await scatterReport(page);
+      check(sc.maxCover <= 0.35, `${tag}: no piece more than 35% covered (max ${(sc.maxCover * 100).toFixed(0)}%)`, sc);
+      check(sc.avgOverlap <= 0.15, `${tag}: mean pair overlap under 15% (${(sc.avgOverlap * 100).toFixed(1)}%)`, sc);
+      check(sc.aligned <= 0.3, `${tag}: scattered, not rows/columns (${(sc.aligned * 100).toFixed(0)}% aligned neighbors)`, sc);
+      check(sc.scale >= 0.5, `${tag}: rest scale >= 0.5 (${sc.scale.toFixed(2)})`, sc.scale);
+      if (W > H && step === 3) check(sc.left > 0 && sc.right > 0, `${tag}: pieces on both sides of the board`, sc);
+      if ([3, 6, 7, 8].includes(step) || (W < H && [1, 2, 4].includes(step))) {
+        await page.screenshot({ path: path.join(shots, `engine-${W < H ? 'p700' : 'l740'}-step${step}.png`) });
+      }
+    }
+  }
+  await page.setViewportSize({ width: 390, height: 690 });
+  // a piece resting smaller than board size grows when lifted and still snaps (step 2 rests at ~55%)
+  await load(page, port, 2, 11, '&bars=0');
+  let st = await state(page);
+  const small = st.pieces.find((p) => !p.placed);
+  check(small.size < st.pieces.find((p) => p.id !== small.id).size * 1.01 && small.size < 120, 'step 2: loose pieces rest smaller than board size', small.size);
+  await clearEvents(page);
+  await dragPieceTo(cdp, page, small, small.targetX, small.targetY);
+  st = await state(page);
+  check(st.pieces[small.id].placed, 'step 2: a smaller resting piece snaps after the drag');
+
+  // setPadding: nothing is laid out under the insets (play.js toolbar / Wobble)
+  for (const [step, pad] of [[4, [0, 0, 110, 0]], [8, [30, 70, 90, 0]], [10, [0, 0, 90, 0]]]) {
+    await load(page, port, step, 5, `&bars=0&pad=${pad.join(',')}`);
+    st = await state(page);
+    const [t, rgt, b, l] = pad;
+    // (tray pieces scroll sideways out of view, so only their distance from the bottom/top insets counts)
+    const inInset = st.pieces.filter((p) => !p.placed && p.visible && (p.y + p.size / 2 > 690 - b + 1 || p.y - p.size / 2 < t - 1
+      || (!p.inTray && (p.x + p.size / 2 > 390 - rgt + 1 || p.x - p.size / 2 < l - 1))));
+    check(inInset.length === 0, `padding ${pad}: no loose piece under the insets (step ${step})`, inInset.map((p) => [p.id, Math.round(p.x), Math.round(p.y), p.size]));
+    const ir = await page.evaluate(() => window.engine.getImageRect());
+    check(ir.top >= t && ir.left >= l && ir.left + ir.width <= 390 - rgt && ir.top + ir.height <= 690 - b, `padding ${pad}: board inside the padded area (step ${step})`, ir);
+    if (step === 8) await page.screenshot({ path: path.join(shots, 'engine-p690-step8-padding.png') });
+    if (step === 10) await page.screenshot({ path: path.join(shots, 'engine-p690-step10-padding.png') });
+  }
+  // changing the padding mid-puzzle keeps progress
+  await load(page, port, 5, 6, '&bars=0');
+  st = await state(page);
+  const a = pickLoose(st);
+  await dragPieceTo(cdp, page, a, a.targetX, a.targetY);
+  await page.evaluate(() => window.engine.setPadding({ bottom: 160, right: 40 }));
+  await page.waitForTimeout(200);
+  st = await state(page);
+  check(st.placed === 1 && st.pieces[a.id].placed, 'setPadding mid-puzzle keeps placed pieces');
+  const under = st.pieces.filter((p) => !p.placed && (p.y + p.size / 2 > 690 - 160 + 1 || p.x + p.size / 2 > 390 - 40 + 1));
+  check(under.length === 0, 'setPadding mid-puzzle moves loose pieces out of the insets', under.map((p) => p.id));
+  const b2 = pickLoose(st, [a.id]);
+  await dragPieceTo(cdp, page, b2, b2.targetX, b2.targetY);
+  check((await state(page)).pieces[b2.id].placed, 'snapping still works after setPadding');
+
+  // expert landscape at 844×300 (side toolbars in the app): tray column on the right
+  await page.setViewportSize({ width: 844, height: 300 });
+  await load(page, port, 10, 11, '&bars=0&art=space/whale-bath');
+  st = await state(page);
+  const ir = await page.evaluate(() => window.engine.getImageRect());
+  const tray = st.pieces.filter((p) => p.inTray && p.visible);
+  check(tray.length >= 6 && tray.every((p) => p.x > ir.left + ir.width && p.size >= 56), '844x300: tray column right of the board, pieces >= 56 px', tray.length);
+  const e1 = pickLoose(st);
+  await dragPieceTo(cdp, page, e1, e1.targetX, e1.targetY);
+  check((await state(page)).pieces[e1.id].placed, '844x300: drag from the tray snaps');
+  await page.screenshot({ path: path.join(shots, 'engine-step10-landscape-844x300.png') });
+  await page.setViewportSize(keep);
+}
+
 async function testDestroy(page, port) {
   current = 'destroy';
   console.log('- destroy');
@@ -526,6 +645,7 @@ const cdp = await context.newCDPSession(page);
 try {
   for (const step of [1, 3, 5, 8, 9, 10]) await testStep(page, cdp, server.port, step);
   await testLayoutAllSteps(page, server.port);
+  await testPlaySize(page, cdp, server.port);
   await testExpert(page, cdp, server.port);
   await testOrientation(page, cdp, server.port);
   await screenshots(page, cdp, server.port);
