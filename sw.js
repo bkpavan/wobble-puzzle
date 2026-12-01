@@ -1,5 +1,5 @@
 // Service worker: precache the whole app, cache-first. Bump VERSION on every release to refresh caches.
-const VERSION = 'wobble-v2';
+const VERSION = 'wobble-v3';
 
 // === PRECACHE LIST (edit here) ===
 // Art SVG names are discovered from each pack's meta.json at install time (art/<pack>/meta.json),
